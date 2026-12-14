@@ -368,7 +368,7 @@ answers; when it stops answering, the client enrolls on the next.
   skipped with `ErrNotSignedIn`.
 - **Limits.** A member whose data plane died while its discovery document
   still answers is not detected. Removing a standby member with
-  `RemoveServer` disconnects the whole group. A member that is connected on
+  `RemoveServer` keeps the active member's tunnel up. A member that is connected on
   its own when its group is created is not adopted: disconnect it first.
 - The switch is `appcore`'s, not the helper's: `appcore` holds the sessions
   and bearers, the helper stays unaware of groups. `Status.Groups` and

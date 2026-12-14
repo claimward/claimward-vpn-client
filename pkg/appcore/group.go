@@ -364,6 +364,9 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 		cancel()
 		return nil
 	}
+	if afterGroupLookup != nil {
+		afterGroupLookup()
+	}
 	c.runs[name] = run
 	delete(c.ended, name)
 	c.mu.Unlock()
@@ -441,7 +444,8 @@ func (c *Core) releaseOrphan(run *groupRun) {
 	if up == "" || (o != nil && o != run) {
 		return
 	}
-	_ = c.disconnect(up)
+	// By URL: the server may already be gone from the configuration.
+	_ = c.disconnectURL(up)
 }
 
 // stopRun ends a group's supervisor and waits for it.
@@ -467,6 +471,10 @@ func (c *Core) waitRun(run *groupRun) error {
 		return errors.New("the group's supervisor did not stop")
 	}
 }
+
+// afterGroupLookup is a test seam, called between ConnectGroup's group lookup
+// and its run registration; a test uses it to race a removal into that window.
+var afterGroupLookup func()
 
 // stopWait bounds how long stopping a supervisor is waited for.
 var stopWait = 30 * time.Second

@@ -3,6 +3,8 @@ package appcore
 import (
 	"context"
 	"errors"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 )
@@ -174,6 +176,28 @@ func TestRemovingAMemberWhileSearchingStopsTheSearch(t *testing.T) {
 func TestAConnectRacingARemovalLeavesNoRun(t *testing.T) {
 	c, vs := threeMembers(t)
 	ctx := context.Background()
+	// Deterministic: a removal is started inside the window between the lookup
+	// and the registration. With one critical section it waits for the lock and
+	// then stops the run; with two locks it would finish first and strand a run.
+	var rm sync.WaitGroup
+	afterGroupLookup = func() {
+		afterGroupLookup = nil
+		rm.Add(1)
+		go func() { defer rm.Done(); _ = c.RemoveGroup(ctx, "campus") }()
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Cleanup(func() { afterGroupLookup = nil })
+	_ = c.ConnectGroup(ctx, "campus")
+	rm.Wait()
+	c.mu.Lock()
+	left := len(c.runs)
+	c.mu.Unlock()
+	if left != 0 {
+		t.Fatalf("%d runs left for a removed group", left)
+	}
+	if _, err := c.AddGroup("campus", vs[0].URL, vs[1].URL, vs[2].URL); err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 20; i++ {
 		done := make(chan struct{})
 		go func() { _ = c.ConnectGroup(ctx, "campus"); close(done) }()
@@ -188,6 +212,27 @@ func TestAConnectRacingARemovalLeavesNoRun(t *testing.T) {
 		if _, err := c.AddGroup("campus", vs[0].URL, vs[1].URL, vs[2].URL); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+// A run releasing its tunnel for a server that is no longer configured still
+// asks the helper to take it down (the lookup by name would fail and leave it).
+func TestReleasingAnOrphanForARemovedServerTakesItDown(t *testing.T) {
+	c, vs := threeMembers(t)
+	if err := c.ConnectGroup(context.Background(), "campus"); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	run := c.runs["campus"]
+	saved := slices.Clone(c.cfg.Servers)
+	c.cfg.Servers = nil
+	c.mu.Unlock()
+	c.releaseOrphan(run)
+	c.mu.Lock()
+	c.cfg.Servers = saved
+	c.mu.Unlock()
+	if only(t, c, vs[0].URL).Connected {
+		t.Error("the tunnel of the removed server is still up")
 	}
 }
 
