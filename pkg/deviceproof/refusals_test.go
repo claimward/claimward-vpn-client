@@ -120,7 +120,7 @@ func TestStrictObjectNamesItsRefusals(t *testing.T) {
 	}
 	wantErr(t, "bad member value", strictObject([]byte(`{"htm":[1,}`), claimMembers, &c), "invalid character '}'")
 	wantErr(t, "value cut off", strictObject([]byte(`{"htm":"PO`), claimMembers, &c), "unexpected EOF")
-	wantErr(t, "truncated object",strictObject([]byte(`{"htm":"POST"`), claimMembers, &c), "unexpected end")
+	wantErr(t, "truncated object", strictObject([]byte(`{"htm":"POST"`), claimMembers, &c), "unexpected end")
 }
 
 func TestRawSignatureNamesItsRefusals(t *testing.T) {

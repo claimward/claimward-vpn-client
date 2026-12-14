@@ -242,10 +242,20 @@ type Expect struct {
 // (the nonce is its own HMAC, the class is the list entry's).
 func (p *Proof) Check(e Expect) error {
 	c := p.Claims
+	// Both sides are compared in normalised form (design 4.2): a client may
+	// send its configured URL as is.
+	claimed, err := NormalizeHTU(c.HTU)
+	if err != nil {
+		return err
+	}
+	want, err := NormalizeHTU(e.URL)
+	if err != nil {
+		return err
+	}
 	switch {
 	case c.HTM != e.Method:
 		return errors.New("deviceproof: htm differs from the request")
-	case c.HTU != e.URL:
+	case claimed != want:
 		return errors.New("deviceproof: htu differs from the request")
 	case c.WG != e.WG:
 		return errors.New("deviceproof: wg differs from the request body")
