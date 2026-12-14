@@ -320,10 +320,11 @@ func strictObject(b []byte, allowed []string, dst any) error {
 		seen[key] = true
 		// Skip the value without interpreting it (a nested object is the
 		// caller's: it is decoded again by its own strictObject).
+		// Decoding into RawMessage fails only on a syntax or read error, and
+		// the decoder keeps that error: More() then reports false and the
+		// closing-token read below returns it.
 		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return err
-		}
+		_ = dec.Decode(&skip)
 	}
 	if _, err := dec.Token(); err != nil { // the closing brace
 		return err

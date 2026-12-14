@@ -111,7 +111,16 @@ func TestStrictObjectNamesItsRefusals(t *testing.T) {
 		t.Errorf("24-byte name: %v", err)
 	}
 	// A document cut inside the object ends in io.EOF at the closing brace.
-	wantErr(t, "truncated object", strictObject([]byte(`{"htm":"POST"`), claimMembers, &c), "unexpected end")
+	// A mismatched closing token is refused at the closing brace, by the
+	// tokenizer's own message, not as trailing data.
+	err = strictObject([]byte(`{"htm":"POST"]`), claimMembers, &c)
+	wantErr(t, "wrong closer", err, "invalid character ']'")
+	if err != nil && strings.Contains(err.Error(), "trailing") {
+		t.Errorf("wrong closer reported as trailing data: %v", err)
+	}
+	wantErr(t, "bad member value", strictObject([]byte(`{"htm":[1,}`), claimMembers, &c), "invalid character '}'")
+	wantErr(t, "value cut off", strictObject([]byte(`{"htm":"PO`), claimMembers, &c), "unexpected EOF")
+	wantErr(t, "truncated object",strictObject([]byte(`{"htm":"POST"`), claimMembers, &c), "unexpected end")
 }
 
 func TestRawSignatureNamesItsRefusals(t *testing.T) {
@@ -192,6 +201,16 @@ func TestBuildNamesItsRefusals(t *testing.T) {
 
 	_, err := Build(k, Claims{})
 	wantErr(t, "incomplete", err, "claims incomplete")
+	// Incomplete claims are refused BEFORE the backend is asked anything.
+	asked := false
+	spy := fnSigner{
+		pub:  func() ([]byte, error) { asked = true; return nil, errBoom },
+		sign: func([]byte) ([]byte, error) { asked = true; return nil, errBoom },
+	}
+	_, err = Build(spy, Claims{})
+	if asked || errors.Is(err, errBoom) {
+		t.Errorf("incomplete claims reached the backend: asked=%v err=%v", asked, err)
+	}
 	_, err = Build(k, bad)
 	wantErr(t, "protection", err, "unknown protection")
 	_, err = Build(k, long)
