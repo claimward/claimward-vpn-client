@@ -284,9 +284,11 @@ func (c *Core) LoginGroup(ctx context.Context, name, providerID string) error {
 
 // ConnectGroup connects the group through its first usable member and keeps it
 // connected: see the package's group policy. It returns nil once a member is
-// connected. When none can be, it returns why; if any failure is one a retry
-// may change (a server not answering) the group keeps trying in the background
-// with a backoff -- Status says "searching" -- until DisconnectGroup.
+// connected, but also when the group is already running (a second call) or is
+// still searching in the background: read Status for the state. When none can
+// be connected, it returns why; if any failure is one a retry may change (a
+// server not answering) the group keeps trying in the background with a
+// backoff -- Status says "searching" -- until DisconnectGroup.
 func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	g, err := c.group(name)
 	if err != nil {

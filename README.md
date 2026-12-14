@@ -347,13 +347,15 @@ answers; when it stops answering, the client enrolls on the next.
   enroll. Membership approves nothing.
 - **Detection.** Every 5 s the active member is checked: the helper still
   holds its tunnel and its discovery document answers within 5 s. Three
-  consecutive failures (about 15 s) trigger the failover; one healthy check
+  consecutive failures (about 15 s, up to about 30 s when each check waits for
+  its 5 s probe to time out) trigger the failover; one healthy check
   resets the count. A failed renewal alone (an expired session, a 5xx) does
   not.
 - **Sticky.** A primary that comes back is not returned to while the current
   member is healthy; disconnect and connect the group to start again from the
   top. The member that just failed is tried last.
-- **Nobody answers.** Passes repeat with a backoff of 2 s doubling to 60 s,
+- **Nobody answers.** Passes repeat with a backoff of about 2 s (the first wait
+  after a failover can be longer) doubling to 60 s,
   until the group is disconnected, unless every failure needs the person (not
   approved, not signed in, tenant or provider to choose, exclusive): then the
   group stops and says why.
