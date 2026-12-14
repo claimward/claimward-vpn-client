@@ -641,6 +641,18 @@ func TestASearchingGroupCanBeStopped(t *testing.T) {
 	}
 }
 
+// A server outside every group is never shown through one, whatever the
+// groups' states say.
+func TestAServerOutsideAGroupIgnoresGroupStates(t *testing.T) {
+	st := clone(twoServers)
+	st.Groups = []appcore.GroupStatus{{Name: "", State: "searching"}}
+	h := newHarness(t, st)
+	h.Refresh()
+	if s := h.State(); s.Headline == "Searching" || s.Can.Disconnect {
+		t.Fatalf("%+v", s)
+	}
+}
+
 // Events are per server, and name it.
 func TestEventsNameTheirServer(t *testing.T) {
 	h := newHarness(t, twoServers)
