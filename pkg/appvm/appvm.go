@@ -477,6 +477,11 @@ func groupView(g appcore.Status, cur appcore.ServerStatus) (eff appcore.ServerSt
 					return eff, r, false
 				}
 			}
+			// The group holds a run, but the active member's row is not yet
+			// marked connected (the two come from one status, but a failover is
+			// between them): Connect would be a no-op (the group is running), so
+			// the group is shown as still searching, which offers Disconnect.
+			return eff, cur, true
 		}
 	}
 	return eff, cur, false

@@ -85,6 +85,12 @@ type Core struct {
 	newAuth func(auth.Config) (auth.Provider, error)
 	// runs are the failover groups being kept connected, by name (group.go).
 	runs map[string]*groupRun
+	// owner is the run that holds each member's tunnel (by server URL): a run
+	// takes down only a tunnel it owns, never one a newer run made.
+	owner map[string]*groupRun
+	// ended is why each group that stopped by itself last could not use its
+	// members (name -> member -> error), for Status until the next connect.
+	ended map[string]map[string]string
 	// gt is the failover timing (defaultGroupTiming; replaced by tests).
 	gt groupTiming
 }
@@ -120,6 +126,8 @@ func New(cfg *Config) *Core {
 		save:       SaveConfig,
 		newAuth:    auth.New,
 		runs:       map[string]*groupRun{},
+		owner:      map[string]*groupRun{},
+		ended:      map[string]map[string]string{},
 		gt:         defaultGroupTiming,
 	}
 }
@@ -405,12 +413,29 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 	if err != nil {
 		return err
 	}
-	_ = c.Disconnect(ctx, e.URL)
 	if err := tokenstore.ClearServer(e.URL); err != nil {
 		return err
 	}
+	// One critical section changes the configuration and takes the group's run
+	// out of c.runs, so nothing can connect the group (or the server) between
+	// the two; the tunnels are taken down after, outside the lock.
 	c.mu.Lock()
-	defer c.mu.Unlock()
+	oldServers, oldGroups := c.cfg.Servers, c.cfg.Groups
+	var run *groupRun
+	standby := false
+	if g, ok := c.groupOfURLLocked(e.URL); ok {
+		run = c.runs[g.Name]
+		dissolves := len(g.Servers)-1 < 2
+		switch {
+		case run == nil:
+		case run.active != e.URL && !dissolves:
+			// A standby member leaves; the active one stays connected.
+			standby, run = true, nil
+		}
+		if run != nil {
+			delete(c.runs, g.Name)
+		}
+	}
 	kept := c.cfg.Servers[:0:0]
 	for _, s := range c.cfg.Servers {
 		if s.URL != e.URL {
@@ -419,9 +444,28 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 	}
 	c.cfg.Servers = kept
 	c.dropMemberLocked(e.URL)
+	if err := c.persist(); err != nil {
+		c.cfg.Servers, c.cfg.Groups = oldServers, oldGroups
+		if run != nil {
+			c.runs[run.name] = run
+		}
+		c.mu.Unlock()
+		return err
+	}
+	if s, ok := c.state[e.URL]; ok && s.stopRenew != nil {
+		s.stopRenew()
+		s.stopRenew = nil
+	}
 	delete(c.state, e.URL)
 	c.disc.Forget(e.URL)
-	return c.persist()
+	c.mu.Unlock()
+	if run != nil {
+		c.waitRun(run)
+	}
+	if !standby {
+		_ = c.disconnectURL(e.URL)
+	}
+	return nil
 }
 
 // Discover reads the server's discovery document again, ignoring the cache.
@@ -869,18 +913,26 @@ func (c *Core) disconnect(server string) error {
 	if err != nil {
 		return err
 	}
-	c.logf("disconnecting from %s…", e.URL)
+	return c.disconnectURL(e.URL)
+}
+
+// disconnectURL takes the tunnel of a canonical server URL down. The server
+// need not be in the configuration any more.
+func (c *Core) disconnectURL(url string) error {
+	c.logf("disconnecting from %s…", url)
 	c.mu.Lock()
 	helper := c.helper
-	s := c.st(e.URL)
-	if s.stopRenew != nil {
+	if s, ok := c.state[url]; ok && s.stopRenew != nil {
 		s.stopRenew()
 		s.stopRenew = nil
 	}
 	c.mu.Unlock()
-	_, derr := helper.Down(e.URL)
+	_, derr := helper.Down(url)
 	c.mu.Lock()
-	c.st(e.URL).assigned = ""
+	if _, ok := c.state[url]; ok {
+		c.state[url].assigned = ""
+	}
+	delete(c.owner, url)
 	c.mu.Unlock()
 	return derr
 }

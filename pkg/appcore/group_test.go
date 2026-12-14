@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/claimward/claimward-vpn-client/pkg/helperclient"
+	"github.com/claimward/claimward-vpn-client/pkg/hproto"
 )
 
 // fast is a pace for tests: failing over takes a few tens of milliseconds.
@@ -143,15 +144,38 @@ func TestAHiccupIsNotAFailover(t *testing.T) {
 	a, b := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked)
 	c := worldOf(t, a, b)
 	groupWorld(t, c, a, b)
-	c.gt.poll, c.gt.threshold = 100*time.Millisecond, 3
+	// Deterministic: the member is down for exactly one check, because the
+	// check's own hook brings it back before the next one. Five such hiccups
+	// would reach the threshold of 3 if a passing check did not reset the count.
+	checks := make(chan int, 64)
+	c.gt.afterCheck = func(fails int) {
+		if fails == 1 {
+			a.down.Store(false)
+		}
+		select {
+		case checks <- fails:
+		default:
+		}
+	}
 	if err := c.ConnectGroup(context.Background(), "campus"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 5; i++ {
 		a.down.Store(true)
-		time.Sleep(130 * time.Millisecond) // about one failed check
-		a.down.Store(false)
-		time.Sleep(250 * time.Millisecond) // healthy checks reset the count
+		// Skip passing checks made before the member went down, see the one
+		// failed check, then the passing one that follows it.
+		for _, want := range []int{1, 0} {
+			for got := -1; got != want; {
+				select {
+				case got = <-checks:
+					if got > 1 {
+						t.Fatalf("hiccup %d: %d consecutive fails", i, got)
+					}
+				case <-time.After(5 * time.Second):
+					t.Fatalf("hiccup %d: no check reported %d fails", i, want)
+				}
+			}
+		}
 	}
 	if g := groupOf(t, c); g.Active != a.URL || g.Failovers != 0 {
 		t.Fatalf("flapped: %+v", g)
@@ -236,7 +260,7 @@ func TestAllUnapprovedStopsAndSaysWhy(t *testing.T) {
 	c := worldApproving(t, nil, a, b)
 	groupWorld(t, c, a, b)
 	err := c.ConnectGroup(context.Background(), "campus")
-	if err == nil || helperclient.CodeOf(errors.Unwrap(err)) == "" && !strings.Contains(err.Error(), "approved") {
+	if err == nil || helperclient.CodeOf(err) != hproto.ErrNotApproved {
 		t.Fatalf("%v", err)
 	}
 	c.mu.Lock()
@@ -245,8 +269,24 @@ func TestAllUnapprovedStopsAndSaysWhy(t *testing.T) {
 	if n != 0 {
 		t.Errorf("%d supervisors left", n)
 	}
-	if g := groupOf(t, c); g.State != "disconnected" {
+	g := groupOf(t, c)
+	if g.State != "disconnected" {
 		t.Errorf("%+v", g)
+	}
+	// The group stopped by itself; Status still says why each member was refused.
+	for _, m := range g.Members {
+		if !strings.Contains(m.Error, "approved") {
+			t.Errorf("member %s lost its error: %q", m.URL, m.Error)
+		}
+	}
+	// A new connect starts from a clean slate, and so does a disconnect.
+	if err := c.DisconnectGroup(context.Background(), "campus"); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range groupOf(t, c).Members {
+		if m.Error != "" {
+			t.Errorf("an error outlived the disconnect: %q", m.Error)
+		}
 	}
 }
 

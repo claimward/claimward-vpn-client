@@ -257,7 +257,7 @@ func TestTheSupervisorStopsWhenWaitingChangesNothing(t *testing.T) {
 	c := worldApproving(t, nil, a, b)
 	groupWorld(t, c, a, b)
 	g, _ := c.group("campus")
-	run := &groupRun{cancel: func() {}, done: make(chan struct{}), members: map[string]string{}, active: b.URL}
+	run := &groupRun{name: "campus", cancel: func() {}, done: make(chan struct{}), members: map[string]string{}, active: b.URL}
 	c.mu.Lock()
 	c.runs["campus"] = run
 	c.mu.Unlock()

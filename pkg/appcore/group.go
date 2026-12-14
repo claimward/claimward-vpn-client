@@ -34,6 +34,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -62,7 +63,10 @@ func (c *Config) validateGroups() error {
 	names := map[string]bool{}
 	member := map[string]string{}
 	for _, g := range c.Groups {
-		if g.Name == "" || utf8.RuneCountInString(g.Name) > maxGroupName || strings.ContainsFunc(g.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
+		if strings.TrimSpace(g.Name) == "" || utf8.RuneCountInString(g.Name) > maxGroupName || strings.ContainsFunc(g.Name, func(r rune) bool {
+			// Zl and Zp are U+2028 and U+2029: line breaks that IsControl misses.
+			return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+		}) {
 			return fmt.Errorf("group %q: a name of 1 to %d printable characters is needed", g.Name, maxGroupName)
 		}
 		if names[g.Name] {
@@ -102,6 +106,9 @@ type groupTiming struct {
 	afterFirst func()
 	// afterPass, when set, runs right after each of the supervisor's passes.
 	afterPass func()
+	// afterCheck, when set, runs after each health check of the active member
+	// with the consecutive failed checks so far (0 = the check passed).
+	afterCheck func(fails int)
 }
 
 var defaultGroupTiming = groupTiming{
@@ -111,6 +118,7 @@ var defaultGroupTiming = groupTiming{
 
 // groupRun is a connected (or searching) group.
 type groupRun struct {
+	name   string
 	cancel context.CancelFunc
 	// done is closed when the supervisor has ended.
 	done chan struct{}
@@ -155,6 +163,16 @@ func (c *Core) group(name string) (Group, error) {
 	return Group{}, ErrUnknownGroup
 }
 
+// groupOfURLLocked is the group a canonical URL belongs to. Caller holds c.mu.
+func (c *Core) groupOfURLLocked(url string) (Group, bool) {
+	for _, g := range c.cfg.Groups {
+		if slices.Contains(g.Servers, url) {
+			return Group{Name: g.Name, Servers: slices.Clone(g.Servers)}, true
+		}
+	}
+	return Group{}, false
+}
+
 // groupOfServer is the group a server belongs to, by any spelling of its URL.
 func (c *Core) groupOfServer(server string) (Group, bool) {
 	canon, err := secureurl.Canonical(server)
@@ -197,16 +215,40 @@ func (c *Core) AddGroup(name string, servers ...string) (Group, error) {
 	return g, nil
 }
 
-// RemoveGroup disconnects a group and forgets it; its servers stay added.
-func (c *Core) RemoveGroup(ctx context.Context, name string) error {
-	if _, err := c.group(name); err != nil {
+// RemoveGroup disconnects a group and forgets it; its servers stay added. The
+// group leaves the configuration and its run leaves c.runs in one critical
+// section, so nothing can connect the group in between; the tunnel comes down
+// after.
+func (c *Core) RemoveGroup(_ context.Context, name string) error {
+	c.mu.Lock()
+	i := slices.IndexFunc(c.cfg.Groups, func(g Group) bool { return g.Name == name })
+	if i < 0 {
+		c.mu.Unlock()
+		return ErrUnknownGroup
+	}
+	members := slices.Clone(c.cfg.Groups[i].Servers)
+	old := c.cfg.Groups
+	c.cfg.Groups = slices.Delete(slices.Clone(old), i, i+1)
+	if err := c.persist(); err != nil {
+		c.cfg.Groups = old
+		c.mu.Unlock()
 		return err
 	}
-	_ = c.DisconnectGroup(ctx, name)
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.cfg.Groups = slices.DeleteFunc(slices.Clone(c.cfg.Groups), func(g Group) bool { return g.Name == name })
-	return c.persist()
+	run := c.runs[name]
+	delete(c.runs, name)
+	delete(c.ended, name)
+	c.mu.Unlock()
+	c.logf("group %s: removed", name)
+	var first error
+	if run != nil {
+		first = c.waitRun(run)
+	}
+	for _, u := range members {
+		if err := c.disconnectURL(u); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
 }
 
 // dropMemberLocked removes a server from its group, and the group with it
@@ -245,6 +287,9 @@ func (c *Core) groupStatuses(cfg Config) []GroupStatus {
 			m := GroupMember{URL: u, Active: run != nil && run.active == u}
 			if run != nil {
 				m.Error = run.members[u]
+			} else {
+				// A group that stopped by itself still says why.
+				m.Error = c.ended[g.Name][u]
 			}
 			gs.Members = append(gs.Members, m)
 		}
@@ -297,7 +342,7 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 		return err
 	}
 	rctx, cancel := context.WithCancel(context.Background())
-	run := &groupRun{cancel: cancel, done: make(chan struct{}), members: map[string]string{}}
+	run := &groupRun{name: name, cancel: cancel, done: make(chan struct{}), members: map[string]string{}}
 	c.mu.Lock()
 	if c.runs[name] != nil {
 		c.mu.Unlock()
@@ -305,6 +350,7 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 		return nil
 	}
 	c.runs[name] = run
+	delete(c.ended, name)
 	c.mu.Unlock()
 	c.logf("group %s: connecting…", name)
 	// The first pass ends when the caller gives up or when DisconnectGroup
@@ -320,20 +366,12 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	if ok && rctx.Err() != nil {
 		// DisconnectGroup gave up waiting for this pass: no supervisor will
 		// ever own the tunnel it made, so take it down.
-		c.mu.Lock()
-		up := run.active
-		run.active = ""
-		c.mu.Unlock()
-		if up != "" {
-			_ = c.disconnect(up)
-		}
+		c.releaseOrphan(run)
 		ok, perr = false, rctx.Err()
 	}
 	if !ok && (!retry || ctx.Err() != nil || rctx.Err() != nil) {
 		c.mu.Lock()
-		if c.runs[name] == run {
-			delete(c.runs, name)
-		}
+		c.endRunLocked(run)
 		c.mu.Unlock()
 		cancel()
 		close(run.done)
@@ -362,15 +400,50 @@ func (c *Core) DisconnectGroup(_ context.Context, name string) error {
 	return first
 }
 
+// endRunLocked removes a run that ended by itself and keeps why its members
+// were refused, for Status. A run someone else already replaced or stopped
+// leaves things alone. Caller holds c.mu.
+func (c *Core) endRunLocked(run *groupRun) {
+	if c.runs[run.name] != run {
+		return
+	}
+	delete(c.runs, run.name)
+	if len(run.members) > 0 {
+		c.ended[run.name] = maps.Clone(run.members)
+	}
+}
+
+// releaseOrphan takes down the tunnel of a run that was stopped while its pass
+// enrolled: nothing supervises it any more. It does so only if this run is the
+// tunnel's owner or nobody is: a newer run that connected the same member owns
+// that tunnel, and keeps it.
+func (c *Core) releaseOrphan(run *groupRun) {
+	c.mu.Lock()
+	up := run.active
+	run.active = ""
+	o := c.owner[up]
+	c.mu.Unlock()
+	if up == "" || (o != nil && o != run) {
+		return
+	}
+	_ = c.disconnect(up)
+}
+
 // stopRun ends a group's supervisor and waits for it.
 func (c *Core) stopRun(name string) error {
 	c.mu.Lock()
 	run := c.runs[name]
 	delete(c.runs, name)
+	delete(c.ended, name)
 	c.mu.Unlock()
 	if run == nil {
 		return nil
 	}
+	return c.waitRun(run)
+}
+
+// waitRun cancels a run already taken out of c.runs and waits for it.
+func (c *Core) waitRun(run *groupRun) error {
 	run.cancel()
 	select {
 	case <-run.done:
@@ -426,6 +499,10 @@ func (c *Core) pass(ctx context.Context, g Group, run *groupRun, avoid string) (
 		c.mu.Lock()
 		if merr == nil {
 			run.members[u], run.active = "", u
+			if c.runs[g.Name] == run {
+				// Only a run still in charge owns the tunnel it made.
+				c.owner[u] = run
+			}
 			c.mu.Unlock()
 			c.logf("group %s: connected through %s", g.Name, u)
 			return true, false, nil
@@ -495,9 +572,7 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 	defer close(run.done)
 	defer func() {
 		c.mu.Lock()
-		if c.runs[g.Name] == run {
-			delete(c.runs, g.Name)
-		}
+		c.endRunLocked(run)
 		c.mu.Unlock()
 	}()
 	gt := c.gt
@@ -513,9 +588,15 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 			}
 			if c.healthy(ctx, active) {
 				fails = 0
+				if gt.afterCheck != nil {
+					gt.afterCheck(0)
+				}
 				continue
 			}
 			fails++
+			if gt.afterCheck != nil {
+				gt.afterCheck(fails)
+			}
 			c.logf("group %s: %s is not answering (%d of %d)", g.Name, active, fails, gt.threshold)
 			if fails < gt.threshold {
 				continue
@@ -531,6 +612,10 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 			return
 		}
 		searchNow = false
+		// Members may have left the group since the last pass.
+		if fg, err := c.group(g.Name); err == nil {
+			g = fg
+		}
 		ok, retry, _ := c.pass(ctx, g, run, failed)
 		if gt.afterPass != nil {
 			gt.afterPass()
@@ -538,14 +623,9 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 		if ok && ctx.Err() != nil {
 			// The group was stopped while this pass enrolled (the helper's
 			// connect cannot be cancelled, and the stop gave up waiting): the
-			// tunnel it made has no owner any more, so take it down.
-			c.mu.Lock()
-			up := run.active
-			run.active = ""
-			c.mu.Unlock()
-			if up != "" {
-				_ = c.disconnect(up)
-			}
+			// tunnel it made has no owner any more, so take it down, unless a
+			// newer run has made it its own.
+			c.releaseOrphan(run)
 			return
 		}
 		if ok {

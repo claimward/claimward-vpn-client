@@ -49,6 +49,9 @@ type vpnServer struct {
 	// counts the requests that did.
 	stall   atomic.Bool
 	stalled atomic.Int32
+	// onDeregister, when set before the test starts a connection, runs while the
+	// server answers a deregistration: an instant inside a Disconnect.
+	onDeregister func()
 }
 
 func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnServer {
@@ -88,6 +91,9 @@ func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnSer
 		worldMu.Lock()
 		*asked = append(*asked, "deregister")
 		worldMu.Unlock()
+		if v.onDeregister != nil {
+			v.onDeregister()
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

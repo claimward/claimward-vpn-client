@@ -641,6 +641,20 @@ func TestASearchingGroupCanBeStopped(t *testing.T) {
 	}
 }
 
+// A group that holds a run through a member whose row is not yet marked
+// connected must not offer Connect: the group is running, so it would do
+// nothing. It offers Disconnect.
+func TestAConnectedGroupWhoseActiveRowIsNotYetConnectedOffersNoNoOpConnect(t *testing.T) {
+	st := clone(twoServers)
+	st.Servers[0].Group, st.Servers[1].Group = "g", "g"
+	st.Groups = []appcore.GroupStatus{{Name: "g", Servers: []string{st.Servers[0].URL, st.Servers[1].URL}, Active: st.Servers[1].URL, State: "connected"}}
+	h := newHarness(t, st)
+	h.Refresh()
+	if s := h.State(); s.Can.Connect || !s.Can.Disconnect {
+		t.Fatalf("Connect %v, Disconnect %v: %+v", s.Can.Connect, s.Can.Disconnect, s)
+	}
+}
+
 // A server outside every group is never shown through one, whatever the
 // groups' states say.
 func TestAServerOutsideAGroupIgnoresGroupStates(t *testing.T) {
