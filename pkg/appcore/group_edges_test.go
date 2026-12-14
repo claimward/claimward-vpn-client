@@ -3,9 +3,13 @@ package appcore
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/claimward/claimward-vpn-client/pkg/tokenstore"
 )
 
 func fourServers(t *testing.T) (*Core, []*vpnServer, *[]string) {
@@ -179,5 +183,57 @@ func TestTheSupervisorStopsWhenWaitingChangesNothing(t *testing.T) {
 	c.mu.Unlock()
 	if n != 0 {
 		t.Errorf("%d supervisors left", n)
+	}
+}
+
+// Each reason a session cannot be used is told as itself, through the public
+// Connect and Disconnect: not signed in, an unreadable store, a bad device key.
+func TestConnectSaysWhySheCannotConnect(t *testing.T) {
+	ctx := context.Background()
+	// A store of its own, so that clearing the one session leaves it empty.
+	t.Cleanup(tokenstore.UseMemory())
+	c, _, url := world(t)
+	key := tokenstore.Key(url, provID)
+
+	// A device key that is not a key.
+	if err := tokenstore.Save(key, &tokenstore.Session{Provider: provID, Bearer: "a.b.c", WGPrivateKey: "nope"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Connect(ctx, url); err == nil || !strings.Contains(err.Error(), "device key invalid") {
+		t.Errorf("a bad device key: %v", err)
+	}
+
+	// No session at all.
+	tokenstore.Clear(key)
+	if err := c.Connect(ctx, url); !errors.Is(err, ErrNotSignedIn) {
+		t.Errorf("not signed in: %v", err)
+	}
+	if !strings.Contains(logOf(c), "connect: ") {
+		t.Errorf("the refusal was not logged:\n%s", logOf(c))
+	}
+
+	// A store that cannot be read is not "not signed in".
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	p, err := tokenstore.Path()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Connect(ctx, url); err == nil || errors.Is(err, ErrNotSignedIn) {
+		_, serr := os.Stat(p)
+		t.Errorf("an unreadable store: %v (%s: %v)", err, p, serr)
+	}
+
+	// An unknown server cannot be disconnected.
+	if err := c.Disconnect(ctx, "https://127.0.0.1:1"); err == nil {
+		t.Error("disconnected a server nobody added")
 	}
 }
