@@ -33,25 +33,33 @@ func NewJWK(point []byte) (JWK, error) {
 // type or curve, a coordinate that is not exactly 32 bytes of canonical
 // unpadded base64url, and a point that is not on the curve.
 func (j JWK) Point() ([]byte, error) {
+	point, _, err := j.key()
+	return point, err
+}
+
+// key is Point plus the parsed public key, so a caller that verifies a
+// signature parses the point once.
+func (j JWK) key() ([]byte, *ecdsa.PublicKey, error) {
 	if j.Kty != "EC" || j.Crv != "P-256" {
-		return nil, errors.New("deviceproof: key is not EC P-256")
+		return nil, nil, errors.New("deviceproof: key is not EC P-256")
 	}
 	x, err := coordinate(j.X)
 	if err != nil {
-		return nil, fmt.Errorf("deviceproof: x: %w", err)
+		return nil, nil, fmt.Errorf("deviceproof: x: %w", err)
 	}
 	y, err := coordinate(j.Y)
 	if err != nil {
-		return nil, fmt.Errorf("deviceproof: y: %w", err)
+		return nil, nil, fmt.Errorf("deviceproof: y: %w", err)
 	}
 	point := make([]byte, 0, PointSize)
 	point = append(point, 0x04)
 	point = append(point, x...)
 	point = append(point, y...)
-	if _, err := ParsePoint(point); err != nil {
-		return nil, err
+	pub, err := ParsePoint(point)
+	if err != nil {
+		return nil, nil, err
 	}
-	return point, nil
+	return point, pub, nil
 }
 
 // coordinate decodes 32 bytes of canonical unpadded base64url: re-encoding must

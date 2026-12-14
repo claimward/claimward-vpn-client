@@ -70,6 +70,9 @@ type header struct {
 	JWK json.RawMessage `json:"jwk"`
 }
 
+// marshal is json.Marshal; a variable so a test can force its failure path.
+var marshal = json.Marshal
+
 // Ath is the "ath" claim for a bearer token.
 func Ath(bearer string) string {
 	h := sha256.Sum256([]byte(bearer))
@@ -101,15 +104,15 @@ func Build(s Signer, c Claims) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	jwkJSON, err := json.Marshal(jwk)
+	jwkJSON, err := marshal(jwk)
 	if err != nil {
 		return "", err
 	}
-	hdr, err := json.Marshal(header{Typ: protocol.DeviceProofType, Alg: protocol.DeviceProofAlg, JWK: jwkJSON})
+	hdr, err := marshal(header{Typ: protocol.DeviceProofType, Alg: protocol.DeviceProofAlg, JWK: jwkJSON})
 	if err != nil {
 		return "", err
 	}
-	body, err := json.Marshal(c)
+	body, err := marshal(c)
 	if err != nil {
 		return "", err
 	}
@@ -199,7 +202,7 @@ func Parse(compact string) (*Proof, error) {
 	if err := strictObject(h.JWK, jwkMembers, &jwk); err != nil {
 		return nil, fmt.Errorf("deviceproof: jwk: %w", err)
 	}
-	point, err := jwk.Point()
+	point, pub, err := jwk.key()
 	if err != nil {
 		return nil, err
 	}
@@ -212,10 +215,6 @@ func Parse(compact string) (*Proof, error) {
 	}
 
 	// Signature work last.
-	pub, err := ParsePoint(point)
-	if err != nil {
-		return nil, err
-	}
 	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
 	r := new(big.Int).SetBytes(sig[:32])
 	s := new(big.Int).SetBytes(sig[32:])
@@ -309,10 +308,9 @@ func strictObject(b []byte, allowed []string, dst any) error {
 		if err != nil {
 			return err
 		}
-		key, ok := kt.(string)
-		if !ok {
-			return errors.New("bad member name")
-		}
+		// The decoder yields only strings in a member-name position; a
+		// non-string would be "" here and is refused as an unknown member.
+		key, _ := kt.(string)
 		if !contains(allowed, key) {
 			return fmt.Errorf("unknown member %q", truncate(key))
 		}

@@ -1,6 +1,8 @@
 package machinekey_test
 
 import (
+	"bytes"
+	"errors"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -34,6 +36,43 @@ func TestDescribeRefusesAnUnknownProtection(t *testing.T) {
 	k.Prot = "magic"
 	if _, err := machinekey.Describe(k); err == nil {
 		t.Fatal("accepted an unknown protection class")
+	}
+}
+
+// pubKey is a Key whose public point is whatever the test says.
+type pubKey struct {
+	*machinekeytest.Key
+	point []byte
+	err   error
+}
+
+func (p pubKey) Public() ([]byte, error) { return p.point, p.err }
+
+func TestDescribeNamesItsRefusals(t *testing.T) {
+	boom := errors.New("boom")
+	k := machinekeytest.New(t)
+	if _, err := machinekey.Describe(pubKey{Key: k, err: boom}); !errors.Is(err, boom) {
+		t.Errorf("public key failure: %v", err)
+	}
+	off := append([]byte{4}, bytes.Repeat([]byte{1}, 64)...)
+	_, err := machinekey.Describe(pubKey{Key: k, point: off})
+	if err == nil || !strings.Contains(err.Error(), "not on the P-256 curve") {
+		t.Errorf("off-curve point: %v", err)
+	}
+	k.Prot = "magic"
+	_, err = machinekey.Describe(k)
+	if err == nil || !strings.Contains(err.Error(), "unknown protection") {
+		t.Errorf("protection: %v", err)
+	}
+}
+
+func TestSignHookReplacesTheSignature(t *testing.T) {
+	k := machinekeytest.New(t)
+	want := []byte{9, 9}
+	k.SignHook = func([]byte) ([]byte, error) { return want, nil }
+	got, err := k.Sign([]byte("m"))
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("SignHook ignored: %v %v", got, err)
 	}
 }
 

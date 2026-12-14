@@ -48,6 +48,11 @@ func ShortFingerprint(point []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return shortOf(f), nil
+}
+
+// shortOf is the short form of a fingerprint.
+func shortOf(f [32]byte) string {
 	// 13 bytes = 104 bits give 21 characters; 20 of them are the first 100 bits.
 	s := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(f[:13])[:shortGroups*shortGroup]
 	var b strings.Builder
@@ -56,7 +61,17 @@ func ShortFingerprint(point []byte) (string, error) {
 		b.WriteByte('-')
 		b.WriteString(s[i*shortGroup : (i+1)*shortGroup])
 	}
-	return b.String(), nil
+	return b.String()
+}
+
+// Identity validates point (on the curve, uncompressed) and returns its
+// fingerprint in hex and in the short form, in one step.
+func Identity(point []byte) (fingerprint, short string, err error) {
+	if _, err := ParsePoint(point); err != nil {
+		return "", "", err
+	}
+	f := sha256.Sum256(point)
+	return hex.EncodeToString(f[:]), shortOf(f), nil
 }
 
 // NormalizeShort returns the canonical short form of what a person typed: any

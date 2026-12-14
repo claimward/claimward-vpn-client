@@ -54,14 +54,7 @@ func Describe(k Key) (*Info, error) {
 	if err != nil {
 		return nil, fmt.Errorf("machinekey: public key: %w", err)
 	}
-	if _, err := deviceproof.ParsePoint(point); err != nil {
-		return nil, err
-	}
-	hexFP, err := deviceproof.FingerprintHex(point)
-	if err != nil {
-		return nil, err
-	}
-	short, err := deviceproof.ShortFingerprint(point)
+	hexFP, short, err := deviceproof.Identity(point)
 	if err != nil {
 		return nil, err
 	}
