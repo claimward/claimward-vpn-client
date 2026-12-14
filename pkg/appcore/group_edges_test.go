@@ -25,8 +25,13 @@ func TestGroupEditsAreRefusedAndKeptConsistent(t *testing.T) {
 	if _, ok := c.groupOfServer("::not a url"); ok {
 		t.Error("a bad URL is in a group")
 	}
-	if _, err := c.AddGroup("x", "::not a url", vs[2].URL); err == nil {
-		t.Error("a bad URL was accepted")
+	// The URL itself is refused, not the group built around its empty shell.
+	if _, err := c.AddGroup("x", "::not a url", vs[2].URL); err == nil || strings.Contains(err.Error(), "not a server you added") {
+		t.Errorf("a bad URL: %v", err)
+	}
+	// Stopping a group that is not running is not an error, and not a crash.
+	if err := c.DisconnectGroup(context.Background(), "campus"); err != nil {
+		t.Errorf("%v", err)
 	}
 	// A refused group leaves nothing behind.
 	if _, err := c.AddGroup("campus", vs[2].URL, vs[3].URL); err == nil {
