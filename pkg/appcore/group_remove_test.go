@@ -50,6 +50,28 @@ func threeMembers(t *testing.T) (*Core, []*vpnServer) {
 	return c, vs
 }
 
+// A removal that cannot be saved changes nothing: the group stays, its run
+// stays, and the tunnel stays up.
+func TestARemoveGroupThatCannotBeSavedChangesNothing(t *testing.T) {
+	c, vs := threeMembers(t)
+	ctx := context.Background()
+	if err := c.ConnectGroup(ctx, "campus"); err != nil {
+		t.Fatal(err)
+	}
+	c.save = func(*Config) error { return errors.New("disk full") }
+	if err := c.RemoveGroup(ctx, "campus"); err == nil {
+		t.Fatal("a removal that could not be saved was reported as done")
+	}
+	g := groupOf(t, c)
+	if g.State != "connected" || g.Active != vs[0].URL {
+		t.Errorf("the group was disturbed: %+v", g)
+	}
+	if !only(t, c, vs[0].URL).Connected {
+		t.Error("the tunnel was taken down")
+	}
+	c.save = func(*Config) error { return nil }
+}
+
 // Removing a standby member takes it out of the group; the tunnel through the
 // active member and the supervisor are not touched.
 func TestRemovingAStandbyMemberKeepsTheActiveTunnel(t *testing.T) {
