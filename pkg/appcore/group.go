@@ -291,7 +291,7 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	c.mu.Unlock()
 	c.logf("group %s: connecting…", name)
 	ok, retry, perr := c.pass(ctx, g, run, "")
-	if !ok && !retry {
+	if !ok && (!retry || ctx.Err() != nil) {
 		c.mu.Lock()
 		if c.runs[name] == run {
 			delete(c.runs, name)
@@ -301,7 +301,7 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 		close(run.done)
 		return perr
 	}
-	go c.supervise(rctx, g, run, ok)
+	go c.supervise(rctx, g, run)
 	if !ok {
 		return perr
 	}
@@ -315,8 +315,7 @@ func (c *Core) DisconnectGroup(_ context.Context, name string) error {
 		return err
 	}
 	c.logf("group %s: disconnecting…", name)
-	c.stopRun(name)
-	var first error
+	first := c.stopRun(name)
 	for _, u := range g.Servers {
 		if err := c.disconnect(u); err != nil && first == nil {
 			first = err
@@ -326,16 +325,25 @@ func (c *Core) DisconnectGroup(_ context.Context, name string) error {
 }
 
 // stopRun ends a group's supervisor and waits for it.
-func (c *Core) stopRun(name string) {
+func (c *Core) stopRun(name string) error {
 	c.mu.Lock()
 	run := c.runs[name]
 	delete(c.runs, name)
 	c.mu.Unlock()
-	if run != nil {
-		run.cancel()
-		<-run.done
+	if run == nil {
+		return nil
+	}
+	run.cancel()
+	select {
+	case <-run.done:
+		return nil
+	case <-time.After(stopWait):
+		return errors.New("the group's supervisor did not stop")
 	}
 }
+
+// stopWait bounds how long stopping a supervisor is waited for.
+var stopWait = 30 * time.Second
 
 // stopAllGroups ends every supervisor.
 func (c *Core) stopAllGroups() {
@@ -346,7 +354,7 @@ func (c *Core) stopAllGroups() {
 	}
 	c.mu.Unlock()
 	for _, n := range names {
-		c.stopRun(n)
+		_ = c.stopRun(n)
 	}
 }
 
@@ -373,7 +381,8 @@ func (c *Core) pass(ctx context.Context, g Group, run *groupRun, avoid string) (
 	var errs []error
 	for _, u := range order {
 		if ctx.Err() != nil {
-			return false, false, ctx.Err()
+			// Stopped, not refused: the caller's own wait ends the search.
+			return false, true, ctx.Err()
 		}
 		merr := c.tryMember(ctx, g, u)
 		c.mu.Lock()
@@ -479,9 +488,8 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // supervise keeps a group connected until ctx ends or no member can be
-// connected for a reason time does not change. connected says a member is
-// already active.
-func (c *Core) supervise(ctx context.Context, g Group, run *groupRun, connected bool) {
+// connected for a reason time does not change.
+func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 	defer close(run.done)
 	defer func() {
 		c.mu.Lock()
@@ -522,9 +530,6 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun, connected 
 		}
 		searchNow = false
 		ok, retry, _ := c.pass(ctx, g, run, failed)
-		if ctx.Err() != nil {
-			return
-		}
 		if ok {
 			backoff = gt.backoffMin
 			if failed != "" {

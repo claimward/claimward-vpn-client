@@ -30,6 +30,9 @@ func groupWorld(t *testing.T, c *Core, servers ...*vpnServer) {
 		t.Fatal(err)
 	}
 	c.gt = fast
+	old := stopWait
+	stopWait = time.Second
+	t.Cleanup(func() { stopWait = old })
 	t.Cleanup(func() { c.DisconnectAll(context.Background()) })
 }
 
@@ -75,7 +78,7 @@ func TestPrimaryDownConnectsTheSecondary(t *testing.T) {
 	if err := c.ConnectGroup(context.Background(), "campus"); err != nil {
 		t.Fatal(err)
 	}
-	if g := groupOf(t, c); g.Active != b.URL || g.State != "connected" || g.Members[0].Error == "" {
+	if g := groupOf(t, c); g.Active != b.URL || g.State != "connected" || !strings.Contains(g.Members[0].Error, "not answering") {
 		t.Fatalf("%+v", g)
 	}
 	if only(t, c, a.URL).Connected || !only(t, c, b.URL).Connected || only(t, c, b.URL).Group != "campus" {
@@ -310,9 +313,21 @@ func TestRemovingAMemberPrunesTheGroup(t *testing.T) {
 
 func TestGroupValidation(t *testing.T) {
 	base := func(g ...Group) *Config {
-		return &Config{Servers: []ServerEntry{{URL: "https://a.example"}, {URL: "https://b.example"}, {URL: "https://c.example"}}, Groups: g}
+		return &Config{Servers: []ServerEntry{{URL: "https://a.example"}, {URL: "https://b.example"}, {URL: "https://c.example"}, {URL: "https://d.example"}}, Groups: g}
 	}
 	ok := Group{Name: "g", Servers: []string{"https://a.example", "https://b.example"}}
+	// The reasons are told apart, not just refused.
+	for want, g := range map[string][]Group{
+		"listed twice": {{Name: "g", Servers: []string{"https://a.example", "https://a.example"}}},
+		"two groups":   {ok, {Name: "h", Servers: []string{"https://b.example", "https://c.example"}}},
+	} {
+		if err := base(g...).Validate(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("want %q: %v", want, err)
+		}
+	}
+	if err := base(ok, Group{Name: "g", Servers: []string{"https://c.example", "https://d.example"}}).Validate(); err == nil || !strings.Contains(err.Error(), "g is listed twice") {
+		t.Errorf("a group name twice: %v", err)
+	}
 	if err := base(ok).Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -323,7 +338,7 @@ func TestGroupValidation(t *testing.T) {
 		"one member":      {{Name: "g", Servers: []string{"https://a.example"}}},
 		"unknown member":  {{Name: "g", Servers: []string{"https://a.example", "https://z.example"}}},
 		"repeated member": {{Name: "g", Servers: []string{"https://a.example", "https://a.example"}}},
-		"same name twice": {ok, {Name: "g", Servers: []string{"https://c.example", "https://b.example"}}},
+		"same name twice": {ok, {Name: "g", Servers: []string{"https://c.example", "https://d.example"}}},
 		"in two groups":   {ok, {Name: "h", Servers: []string{"https://b.example", "https://c.example"}}},
 	} {
 		if err := base(g...).Validate(); err == nil {
