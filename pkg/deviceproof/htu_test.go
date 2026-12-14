@@ -30,6 +30,22 @@ func TestNormalizeHTU(t *testing.T) {
 			t.Errorf("%q -> %q, %v; want %q", in, got, err, w)
 		}
 	}
+	// Empty segments and encoded reserved characters are not folded.
+	base, _ := NormalizeHTU("https://vpn.example.org/api/v1/enroll")
+	for _, in := range []string{
+		"https://vpn.example.org//api/v1/enroll",
+		"https://vpn.example.org/api//v1///enroll",
+		"https://vpn.example.org/api%2Fv1%2Fenroll",
+		"https://vpn.example.org/api%2fv1/enroll",
+	} {
+		got, err := NormalizeHTU(in)
+		if err != nil || got == base {
+			t.Errorf("%q folded into %q (%v)", in, got, err)
+		}
+	}
+	if got, _ := NormalizeHTU("https://vpn.example.org/a%2fb/%7euser/%2e%2e/c%3a"); got != "https://vpn.example.org/a%2Fb/c%3A" {
+		t.Errorf("escape normalisation: %q", got)
+	}
 	// The trailing slash is not folded.
 	a, _ := NormalizeHTU("https://vpn.example.org/a")
 	b, _ := NormalizeHTU("https://vpn.example.org/a/")

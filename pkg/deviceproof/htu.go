@@ -3,7 +3,6 @@ package deviceproof
 import (
 	"errors"
 	"net/url"
-	"path"
 	"strings"
 )
 
@@ -35,14 +34,5 @@ func NormalizeHTU(s string) (string, error) {
 	if p := u.Port(); p != "" && p != "443" {
 		host += ":" + p
 	}
-	p := u.Path
-	if p == "" {
-		p = "/"
-	}
-	trailing := strings.HasSuffix(p, "/")
-	p = path.Clean(p)
-	if trailing && p != "/" {
-		p += "/"
-	}
-	return "https://" + host + (&url.URL{Path: p}).EscapedPath(), nil
+	return "https://" + host + normalizeEscapedPath(u.EscapedPath()), nil
 }
