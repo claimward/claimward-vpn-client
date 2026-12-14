@@ -26,6 +26,7 @@ func TestDeviceApprovalWireNames(t *testing.T) {
 		ProtectionTPM:            "tpm",
 		ProtectionSoftware:       "software",
 		DeviceApprovalRequired:   "required",
+		DeviceApprovalReport:     "report",
 	} {
 		if got != want {
 			t.Errorf("%q, want %q", got, want)
@@ -59,14 +60,16 @@ func TestAsksForProof(t *testing.T) {
 		d    *DeviceApproval
 		want bool
 	}{
-		"nil":          {nil, false},
-		"required":     {&DeviceApproval{Mode: "required", Alg: []string{"ES256"}}, true},
-		"also others":  {&DeviceApproval{Mode: "required", Alg: []string{"EdDSA", "ES256"}}, true},
-		"no alg":       {&DeviceApproval{Mode: "required"}, false},
-		"other alg":    {&DeviceApproval{Mode: "required", Alg: []string{"RS256"}}, false},
-		"report":       {&DeviceApproval{Mode: "report", Alg: []string{"ES256"}}, false},
-		"empty mode":   {&DeviceApproval{Alg: []string{"ES256"}}, false},
-		"case variant": {&DeviceApproval{Mode: "Required", Alg: []string{"ES256"}}, false},
+		"nil":           {nil, false},
+		"required":      {&DeviceApproval{Mode: "required", Alg: []string{"ES256"}}, true},
+		"also others":   {&DeviceApproval{Mode: "required", Alg: []string{"EdDSA", "ES256"}}, true},
+		"no alg":        {&DeviceApproval{Mode: "required"}, false},
+		"other alg":     {&DeviceApproval{Mode: "required", Alg: []string{"RS256"}}, false},
+		"report":        {&DeviceApproval{Mode: "report", Alg: []string{"ES256"}}, true},
+		"report no alg": {&DeviceApproval{Mode: "report"}, false},
+		"off":           {&DeviceApproval{Mode: "off", Alg: []string{"ES256"}}, false},
+		"empty mode":    {&DeviceApproval{Alg: []string{"ES256"}}, false},
+		"case variant":  {&DeviceApproval{Mode: "Required", Alg: []string{"ES256"}}, false},
 	} {
 		if got := tc.d.AsksForProof(); got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)

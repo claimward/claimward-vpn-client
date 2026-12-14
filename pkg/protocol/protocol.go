@@ -98,6 +98,10 @@ const (
 // Device approval modes of DeviceApproval.Mode as advertised in discovery.
 const (
 	DeviceApprovalRequired = "required"
+	// DeviceApprovalReport is the roll-out mode (design 8.1): proofs are
+	// verified and pending requests recorded, nobody is refused. A client
+	// sends its proof in this mode too, or the roll-out collects nothing.
+	DeviceApprovalReport = "report"
 )
 
 // DeviceApproval is the optional discovery member "device_approval". It is
@@ -105,8 +109,8 @@ const (
 // enforcement is the server's. A client sends the proof only to a server whose
 // discovery carries this member.
 type DeviceApproval struct {
-	// Mode is DeviceApprovalRequired. A client treats any other value as
-	// "not asked".
+	// Mode is DeviceApprovalRequired or DeviceApprovalReport. A client
+	// treats any other value as "not asked".
 	Mode string `json:"mode"`
 	// Alg lists the proof algorithms accepted: DeviceProofAlg.
 	Alg []string `json:"alg"`
@@ -114,10 +118,10 @@ type DeviceApproval struct {
 
 // AsksForProof reports whether a client must create its machine key and send
 // a device proof to this server: the member is present, its mode is
-// DeviceApprovalRequired and DeviceProofAlg is among the accepted algorithms.
+// DeviceApprovalRequired or DeviceApprovalReport and DeviceProofAlg is among the accepted algorithms.
 // Safe on a nil receiver.
 func (d *DeviceApproval) AsksForProof() bool {
-	if d == nil || d.Mode != DeviceApprovalRequired {
+	if d == nil || (d.Mode != DeviceApprovalRequired && d.Mode != DeviceApprovalReport) {
 		return false
 	}
 	for _, a := range d.Alg {

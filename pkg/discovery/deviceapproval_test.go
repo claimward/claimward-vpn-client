@@ -20,10 +20,15 @@ func TestDecodeDeviceApproval(t *testing.T) {
 	if err != nil || cfg.DeviceApproval != nil || cfg.DeviceApproval.AsksForProof() {
 		t.Errorf("%+v %v", cfg.DeviceApproval, err)
 	}
-	// An unknown mode decodes (a later server mode) and asks for nothing.
+	// Report mode asks too: the roll-out collects the proofs.
 	cfg, err = Decode([]byte(`{"version":2,` + gh + `,"device_approval":{"mode":"report","alg":["ES256"]}}`))
-	if err != nil || cfg.DeviceApproval.AsksForProof() {
+	if err != nil || !cfg.DeviceApproval.AsksForProof() {
 		t.Errorf("report mode: %+v %v", cfg.DeviceApproval, err)
+	}
+	// An unknown mode decodes (a later server mode) and asks for nothing.
+	cfg, err = Decode([]byte(`{"version":2,` + gh + `,"device_approval":{"mode":"later","alg":["ES256"]}}`))
+	if err != nil || cfg.DeviceApproval.AsksForProof() {
+		t.Errorf("unknown mode: %+v %v", cfg.DeviceApproval, err)
 	}
 }
 

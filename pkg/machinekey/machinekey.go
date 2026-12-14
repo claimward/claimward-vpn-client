@@ -2,7 +2,8 @@
 // created inside the platform's key hardware, never exportable, that signs the
 // device proof (pkg/deviceproof) the helper sends on enrollment.
 //
-// There is no software backend here. A machine with no key hardware gets
+// There is no software backend in this release (the design's opt-in software
+// key, 3.3, is a later, separate decision). A machine with no key hardware gets
 // ErrUnavailable and the helper refuses to enroll on a server that requires
 // approval. The only software key is machinekeytest.New, for tests: nothing in
 // a production build may import it (TestNoProductionImportOfMachinekeytest).

@@ -284,8 +284,11 @@ is refused, whatever its action, with `error_code` `caller_not_identified`
 ## Device approval
 
 A server whose discovery document carries `"device_approval": {"mode": "required", "alg": ["ES256"]}`
-enrolls only administrator-approved machines. `protocol.DeviceApproval.AsksForProof()`
-tells the client to send the proof; a server that does not ask never receives one.
+enrolls only administrator-approved machines; mode `report` (roll-out) asks for the
+same proof but refuses nobody. `protocol.DeviceApproval.AsksForProof()` is true for
+both and tells the client to send the proof; a server that does not ask never receives one.
+This release has no software key backend: a machine without key hardware is refused
+(the design's opt-in software key, 3.3, is not implemented).
 The proof is signed by a non-exportable machine key and sent at enrollment only (the
 heartbeat is unchanged). The wire format, error codes (`use_device_nonce`,
 `device_not_approved`, `device_revoked`, ...) and the `Claimward-Device-Nonce` retry are
