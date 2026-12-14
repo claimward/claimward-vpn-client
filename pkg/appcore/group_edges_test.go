@@ -101,6 +101,40 @@ func TestConnectingTwiceKeepsOneSupervisor(t *testing.T) {
 	}
 }
 
+// DisconnectGroup during the first pass ends that pass: it is not left running
+// with a tunnel and no supervisor.
+func TestDisconnectDuringTheFirstPassEndsIt(t *testing.T) {
+	c, vs, _ := fourServers(t)
+	c.gt.probe = time.Minute
+	vs[0].stall.Store(true)
+	res := make(chan error, 1)
+	go func() { res <- c.ConnectGroup(context.Background(), "campus") }()
+	deadline := time.Now().Add(10 * time.Second)
+	for vs[0].stalled.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the first pass never reached the first member")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := c.DisconnectGroup(context.Background(), "campus"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-res:
+		if err == nil {
+			t.Error("ConnectGroup connected after DisconnectGroup")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("ConnectGroup still running after DisconnectGroup")
+	}
+	c.mu.Lock()
+	n := len(c.runs)
+	c.mu.Unlock()
+	if n != 0 || only(t, c, vs[0].URL).Connected {
+		t.Errorf("%d supervisors, tunnel up: %v", n, only(t, c, vs[0].URL).Connected)
+	}
+}
+
 // A search that is stopped is not a refusal, and asks nobody.
 func TestACancelledSearchAsksNobody(t *testing.T) {
 	c, vs, asked := fourServers(t)
@@ -150,10 +184,16 @@ func TestHealthJudgesTheTunnelAndTheHelper(t *testing.T) {
 	if !dead.healthy(ctx, vs[0].URL) {
 		t.Error("an unreachable helper condemned the server")
 	}
-	// A member from outside the group has no session to take over.
-	g, _ := c.group("campus")
-	if c.adoptSibling(ctx, g, "https://127.0.0.1:1") || !strings.Contains(logOf(c), "no sign-in to share with https://127.0.0.1:1") {
-		t.Errorf("adopted a session for an unknown server, or passed unnoticed:\n%s", logOf(c))
+}
+
+// A group name carries no control, C1 or bidi-format character.
+func TestAGroupNameRefusesInvisibleCharacters(t *testing.T) {
+	for _, n := range []string{"a\u0085b", "a‮b", "a\x00b", "a​b"} {
+		cfg := &Config{Servers: []ServerEntry{{URL: "https://a.example"}, {URL: "https://b.example"}},
+			Groups: []Group{{Name: n, Servers: []string{"https://a.example", "https://b.example"}}}}
+		if err := cfg.validateGroups(); err == nil {
+			t.Errorf("name %q accepted", n)
+		}
 	}
 }
 

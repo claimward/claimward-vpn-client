@@ -45,6 +45,10 @@ type vpnServer struct {
 	exclusive atomic.Bool
 	// down makes every request answer 503: a server that stopped answering.
 	down atomic.Bool
+	// stall makes every request wait until the client gives up; stalled
+	// counts the requests that did.
+	stall   atomic.Bool
+	stalled atomic.Int32
 }
 
 func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnServer {
@@ -87,6 +91,11 @@ func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnSer
 		w.WriteHeader(http.StatusNoContent)
 	})
 	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v.stall.Load() {
+			v.stalled.Add(1)
+			<-r.Context().Done()
+			return
+		}
 		if v.down.Load() {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return

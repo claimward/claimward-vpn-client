@@ -271,8 +271,9 @@ func TestConnectOnAMemberConnectsTheGroup(t *testing.T) {
 	}
 }
 
-// A session made at one member serves the others (same identity provider).
-func TestASessionIsSharedWithinTheGroup(t *testing.T) {
+// A session is never copied between members: a member not signed in is
+// skipped, whatever its siblings hold.
+func TestASessionIsNotSharedWithinTheGroup(t *testing.T) {
 	var asked []string
 	a, b := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked)
 	c := worldOf(t, a, b)
@@ -281,10 +282,11 @@ func TestASessionIsSharedWithinTheGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.down.Store(true)
-	if err := c.ConnectGroup(context.Background(), "campus"); err != nil {
-		t.Fatal(err)
+	err := c.ConnectGroup(context.Background(), "campus")
+	if !errors.Is(err, ErrNotSignedIn) {
+		t.Fatalf("got %v, want ErrNotSignedIn", err)
 	}
-	if g := groupOf(t, c); g.Active != b.URL {
+	if g := groupOf(t, c); g.Active != "" {
 		t.Fatalf("%+v", g)
 	}
 }

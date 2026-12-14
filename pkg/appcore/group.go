@@ -37,12 +37,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/claimward/claimward-vpn-client/pkg/helperclient"
 	"github.com/claimward/claimward-vpn-client/pkg/hproto"
 	"github.com/claimward/claimward-vpn-client/pkg/secureurl"
-	"github.com/claimward/claimward-vpn-client/pkg/tokenstore"
 )
 
 // Group is a failover group: the URLs of servers the person added (Servers of
@@ -62,7 +62,7 @@ func (c *Config) validateGroups() error {
 	names := map[string]bool{}
 	member := map[string]string{}
 	for _, g := range c.Groups {
-		if g.Name == "" || utf8.RuneCountInString(g.Name) > maxGroupName || strings.ContainsFunc(g.Name, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+		if g.Name == "" || utf8.RuneCountInString(g.Name) > maxGroupName || strings.ContainsFunc(g.Name, func(r rune) bool { return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }) {
 			return fmt.Errorf("group %q: a name of 1 to %d printable characters is needed", g.Name, maxGroupName)
 		}
 		if names[g.Name] {
@@ -248,26 +248,35 @@ func (c *Core) groupStatuses(cfg Config) []GroupStatus {
 	return out
 }
 
-// LoginGroup signs in at the first member that answers; the other members take
-// the session over when they are connected (adoptSibling), since the same
-// identity provider is configured on every member.
+// LoginGroup signs in at every member that answers, one sign-in each: a session
+// is never copied from one member to another, because an identity provider may
+// rotate refresh tokens and two copies of one would invalidate each other. A
+// member that does not answer is reported; the group is signed in if at least
+// one member was.
 func (c *Core) LoginGroup(ctx context.Context, name, providerID string) error {
 	g, err := c.group(name)
 	if err != nil {
 		return err
 	}
 	var errs []error
+	signed := 0
 	for _, u := range g.Servers {
 		pctx, cancel := context.WithTimeout(ctx, c.gt.probe)
 		_, perr := c.discClient().Refresh(pctx, u)
 		cancel()
+		if perr == nil {
+			perr = c.Login(ctx, u, providerID)
+		}
 		if perr != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", u, perr))
 			continue
 		}
-		return c.Login(ctx, u, providerID)
+		signed++
 	}
-	return fmt.Errorf("no member of group %s answers: %w", name, errors.Join(errs...))
+	if signed == 0 {
+		return fmt.Errorf("no member of group %s answers: %w", name, errors.Join(errs...))
+	}
+	return nil
 }
 
 // ConnectGroup connects the group through its first usable member and keeps it
@@ -291,8 +300,14 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	c.runs[name] = run
 	c.mu.Unlock()
 	c.logf("group %s: connecting…", name)
-	ok, retry, perr := c.pass(ctx, g, run, "")
-	if !ok && (!retry || ctx.Err() != nil) {
+	// The first pass ends when the caller gives up or when DisconnectGroup
+	// cancels the run, whichever comes first.
+	pctx, pcancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(rctx, pcancel)
+	ok, retry, perr := c.pass(pctx, g, run, "")
+	stop()
+	pcancel()
+	if !ok && (!retry || ctx.Err() != nil || rctx.Err() != nil) {
 		c.mu.Lock()
 		if c.runs[name] == run {
 			delete(c.runs, name)
@@ -415,46 +430,9 @@ func (c *Core) tryMember(ctx context.Context, g Group, url string) error {
 	if err != nil {
 		return fmt.Errorf("not answering: %w", err)
 	}
-	err = c.connect(ctx, url)
-	if errors.Is(err, ErrNotSignedIn) && c.adoptSibling(ctx, g, url) {
-		err = c.connect(ctx, url)
-	}
-	return err
-}
-
-// adoptSibling gives a member the session of another member whose chosen
-// identity provider is configured the same (kind, issuer, client), and says
-// whether it did. A session signed in at one server is thus accepted at the
-// others of the group without another sign-in.
-func (c *Core) adoptSibling(ctx context.Context, g Group, url string) bool {
-	_, _, p, err := c.resolve(ctx, url, "")
-	if err != nil {
-		c.logf("group %s: no sign-in to share with %s: %v", g.Name, url, err)
-		return false
-	}
-	for _, s := range g.Servers {
-		if s == url {
-			continue
-		}
-		_, _, sp, err := c.resolve(ctx, s, "")
-		if err != nil || sp.Kind != p.Kind || sp.OIDCIssuer != p.OIDCIssuer ||
-			sp.OIDCClientID != p.OIDCClientID || sp.GitHubClientID != p.GitHubClientID {
-			continue
-		}
-		sess, _ := tokenstore.Load(tokenstore.Key(s, sp.ID))
-		if sess == nil || sess.Bearer == "" {
-			continue
-		}
-		cp := *sess
-		// The tenant is kept: the members are equivalent servers, and a
-		// server that does not know it refuses the enrolment by name.
-		cp.Provider = p.ID
-		if tokenstore.Save(tokenstore.Key(url, p.ID), &cp) == nil {
-			c.logf("group %s: %s uses the sign-in made at %s", g.Name, url, s)
-			return true
-		}
-	}
-	return false
+	// A session is never copied from another member: the identity provider
+	// may rotate refresh tokens, and two copies of one would revoke each other.
+	return c.connect(ctx, url)
 }
 
 // healthy says whether the active member still carries the group: the helper
