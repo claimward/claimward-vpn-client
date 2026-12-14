@@ -137,6 +137,16 @@ func validate(cfg *protocol.Configuration) error {
 			return errors.New("logo sha256: want 64 lower-case hex digits")
 		}
 	}
+	if d := cfg.DeviceApproval; d != nil {
+		if len(d.Mode) > 32 || len(d.Alg) > 8 {
+			return errors.New("device_approval: member too large")
+		}
+		for _, a := range d.Alg {
+			if len(a) > 32 {
+				return errors.New("device_approval: algorithm name too long")
+			}
+		}
+	}
 	return nil
 }
 

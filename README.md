@@ -30,6 +30,8 @@ library they share.
 | `pkg/appvm` | The apps' view model over `pkg/appcore`, shared by the Linux, Windows and macOS apps and free of any UI toolkit: one `State` snapshot (screen, status lines, sign-in prompt, tenant choice, log, which commands may run) published to subscribers, and the commands (sign in, connect, choose a tenant, settings, ...). The browser is injected (`Options.Open`). Tested headless, under the race detector, at 100 % coverage |
 | `pkg/helper` | The privileged helper (root / SYSTEM), shared by the three apps: enrolls, owns the tunnel, keeps the server's lease, watches route pushes. Each app's helper binary is a `main` that loads its configuration and listens |
 | `pkg/hproto`, `pkg/helperclient` | The helper's socket protocol (`connect`, `tenants`, `renew`, `down`, `status`) and the app's client for it |
+| `pkg/deviceproof` | Device-approval proof (design: claimward-vpn-server `docs/design/device-approval.md`): builds and strictly parses the `Claimward-Device-Proof` ES256 compact JWS (bound to method, URL, WireGuard key and the bearer hash), the machine-key fingerprint (full SHA-256, hex, and the short `CW-XXXXX-XXXXX-XXXXX-XXXXX` form an administrator compares) and the JWK. Shared with the server; fuzzed |
+| `pkg/machinekey` | The machine key behind the proof: a `Key` interface (public key, protection class, sign) with no software backend. A machine with no hardware-backed key (Secure Enclave, TPM) has none and is refused; `machinekeytest` is a test-only software key that no production package may import (enforced by a test) |
 | `pkg/tokenstore` | session store in the platform secret store (Keychain, DPAPI, Secret Service; auth tokens, device key, chosen tenant), used by `pkg/appcore` in all three apps |
 
 ## Architecture (end to end)
@@ -278,6 +280,16 @@ system cannot say who is calling (a Windows without
 `SIO_AF_UNIX_GETPEERPID`, a platform with no peer-credential call) the request
 is refused, whatever its action, with `error_code` `caller_not_identified`
 (since v0.12.2; v0.12.1 pooled such callers). The helper fails closed.
+
+## Device approval
+
+A server whose discovery document carries `"device_approval": {"mode": "required", "alg": ["ES256"]}`
+enrolls only administrator-approved machines. `protocol.DeviceApproval.AsksForProof()`
+tells the client to send the proof; a server that does not ask never receives one.
+The proof is signed by a non-exportable machine key and sent at enrollment only (the
+heartbeat is unchanged). The wire format, error codes (`use_device_nonce`,
+`device_not_approved`, `device_revoked`, ...) and the `Claimward-Device-Nonce` retry are
+in `pkg/protocol` and `pkg/deviceproof`.
 
 ## Tenants
 
