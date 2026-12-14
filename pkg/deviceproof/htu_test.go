@@ -63,6 +63,9 @@ func TestNormalizeHTU(t *testing.T) {
 		"https:///a":                    "no host",
 		"https:opaque":                  "no host",
 		"mailto:a@b":                    "not https",
+		"https://vpn.example.org%25x/a": "plain ASCII",
+		"https://[fe80::1%25eth0]/a":    "plain ASCII",
+		"https://Key.example/a":         "plain ASCII",
 		"":                              "not https",
 	} {
 		_, err := NormalizeHTU(in)

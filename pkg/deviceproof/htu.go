@@ -27,7 +27,13 @@ func NormalizeHTU(s string) (string, error) {
 	case u.Opaque != "" || u.Hostname() == "":
 		return "", errors.New("deviceproof: htu has no host")
 	}
-	host := strings.ToLower(u.Hostname())
+	host := u.Hostname()
+	for i := 0; i < len(host); i++ {
+		if host[i] >= 0x80 || host[i] == '%' {
+			return "", errors.New("deviceproof: htu host is not plain ASCII")
+		}
+	}
+	host = strings.ToLower(host)
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
