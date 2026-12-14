@@ -135,6 +135,30 @@ func TestDisconnectDuringTheFirstPassEndsIt(t *testing.T) {
 	}
 }
 
+// A first pass that succeeds after the run was stopped leaves no tunnel behind.
+func TestAFirstPassThatOutlivesItsRunTakesItsTunnelDown(t *testing.T) {
+	c, vs, _ := fourServers(t)
+	c.gt.afterFirst = func() {
+		c.mu.Lock()
+		run := c.runs["campus"]
+		c.mu.Unlock()
+		run.cancel()
+	}
+	err := c.ConnectGroup(context.Background(), "campus")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want context.Canceled", err)
+	}
+	if only(t, c, vs[0].URL).Connected {
+		t.Error("the tunnel made by the orphaned pass is still up")
+	}
+	c.mu.Lock()
+	n := len(c.runs)
+	c.mu.Unlock()
+	if n != 0 {
+		t.Errorf("%d runs left", n)
+	}
+}
+
 // A search that is stopped is not a refusal, and asks nobody.
 func TestACancelledSearchAsksNobody(t *testing.T) {
 	c, vs, asked := fourServers(t)

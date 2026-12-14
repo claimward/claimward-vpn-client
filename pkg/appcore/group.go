@@ -97,6 +97,9 @@ type groupTiming struct {
 	poll, probe            time.Duration
 	threshold              int
 	backoffMin, backoffMax time.Duration
+	// afterFirst, when set, runs between ConnectGroup's first pass and its
+	// verdict: a seam for tests to stop the run at that instant.
+	afterFirst func()
 }
 
 var defaultGroupTiming = groupTiming{
@@ -307,6 +310,9 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	ok, retry, perr := c.pass(pctx, g, run, "")
 	stop()
 	pcancel()
+	if c.gt.afterFirst != nil {
+		c.gt.afterFirst()
+	}
 	if ok && rctx.Err() != nil {
 		// DisconnectGroup gave up waiting for this pass: no supervisor will
 		// ever own the tunnel it made, so take it down.
