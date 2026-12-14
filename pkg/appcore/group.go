@@ -221,14 +221,19 @@ func (c *Core) AddGroup(name string, servers ...string) (Group, error) {
 // after.
 func (c *Core) RemoveGroup(_ context.Context, name string) error {
 	c.mu.Lock()
-	i := slices.IndexFunc(c.cfg.Groups, func(g Group) bool { return g.Name == name })
-	if i < 0 {
+	var members []string
+	for _, g := range c.cfg.Groups {
+		if g.Name == name {
+			members = slices.Clone(g.Servers)
+		}
+	}
+	old := c.cfg.Groups
+	kept := slices.DeleteFunc(slices.Clone(old), func(g Group) bool { return g.Name == name })
+	if len(kept) == len(old) {
 		c.mu.Unlock()
 		return ErrUnknownGroup
 	}
-	members := slices.Clone(c.cfg.Groups[i].Servers)
-	old := c.cfg.Groups
-	c.cfg.Groups = slices.Delete(slices.Clone(old), i, i+1)
+	c.cfg.Groups = kept
 	if err := c.persist(); err != nil {
 		c.cfg.Groups = old
 		c.mu.Unlock()
