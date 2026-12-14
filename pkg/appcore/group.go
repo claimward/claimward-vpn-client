@@ -307,6 +307,14 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	ok, retry, perr := c.pass(pctx, g, run, "")
 	stop()
 	pcancel()
+	if ok && rctx.Err() != nil {
+		// DisconnectGroup gave up waiting for this pass: no supervisor will
+		// ever own the tunnel it made, so take it down.
+		for _, u := range g.Servers {
+			_ = c.disconnect(u)
+		}
+		ok, perr = false, rctx.Err()
+	}
 	if !ok && (!retry || ctx.Err() != nil || rctx.Err() != nil) {
 		c.mu.Lock()
 		if c.runs[name] == run {

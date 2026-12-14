@@ -610,6 +610,37 @@ func TestTheTrayCountsConnectedServers(t *testing.T) {
 	}
 }
 
+// A group is shown through the member that carries the tunnel, not through the
+// selected row: after a failover the selected primary is not connected, yet the
+// person is, and Disconnect must stay reachable.
+func TestAFailedOverGroupShowsTheTunnelItHolds(t *testing.T) {
+	st := clone(twoServers)
+	st.Servers[0].Group, st.Servers[1].Group = "g", "g"
+	st.Servers[0].Standby = true
+	st.Servers[1].Connected, st.Servers[1].AssignedIP = true, "10.9.0.2"
+	st.Groups = []appcore.GroupStatus{{Name: "g", Servers: []string{st.Servers[0].URL, st.Servers[1].URL}, Active: st.Servers[1].URL, State: "connected"}}
+	h := newHarness(t, st)
+	h.Refresh()
+	s := h.State()
+	if s.Headline != "Connected" || !strings.Contains(s.TrayText, "10.9.0.2") || !strings.Contains(s.TrayText, "[g]") ||
+		!strings.Contains(s.Address, "10.9.0.2") || !s.Can.Disconnect || s.Can.Connect || s.Actions != ActionsConnected {
+		t.Fatalf("%+v", s)
+	}
+}
+
+// A group still looking for a member has no connected row; it can be stopped.
+func TestASearchingGroupCanBeStopped(t *testing.T) {
+	st := clone(twoServers)
+	st.Servers[0].Group, st.Servers[1].Group = "g", "g"
+	st.Groups = []appcore.GroupStatus{{Name: "g", Servers: []string{st.Servers[0].URL, st.Servers[1].URL}, State: "searching"}}
+	h := newHarness(t, st)
+	h.Refresh()
+	s := h.State()
+	if s.Headline != "Searching" || s.TrayText != "Claimward: searching [g]" || !s.Can.Disconnect || s.Can.Connect || s.Actions != ActionsConnected {
+		t.Fatalf("%+v", s)
+	}
+}
+
 // Events are per server, and name it.
 func TestEventsNameTheirServer(t *testing.T) {
 	h := newHarness(t, twoServers)
