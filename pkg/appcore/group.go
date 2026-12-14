@@ -100,6 +100,8 @@ type groupTiming struct {
 	// afterFirst, when set, runs between ConnectGroup's first pass and its
 	// verdict: a seam for tests to stop the run at that instant.
 	afterFirst func()
+	// afterPass, when set, runs right after each of the supervisor's passes.
+	afterPass func()
 }
 
 var defaultGroupTiming = groupTiming{
@@ -318,8 +320,12 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	if ok && rctx.Err() != nil {
 		// DisconnectGroup gave up waiting for this pass: no supervisor will
 		// ever own the tunnel it made, so take it down.
-		for _, u := range g.Servers {
-			_ = c.disconnect(u)
+		c.mu.Lock()
+		up := run.active
+		run.active = ""
+		c.mu.Unlock()
+		if up != "" {
+			_ = c.disconnect(up)
 		}
 		ok, perr = false, rctx.Err()
 	}
@@ -526,6 +532,22 @@ func (c *Core) supervise(ctx context.Context, g Group, run *groupRun) {
 		}
 		searchNow = false
 		ok, retry, _ := c.pass(ctx, g, run, failed)
+		if gt.afterPass != nil {
+			gt.afterPass()
+		}
+		if ok && ctx.Err() != nil {
+			// The group was stopped while this pass enrolled (the helper's
+			// connect cannot be cancelled, and the stop gave up waiting): the
+			// tunnel it made has no owner any more, so take it down.
+			c.mu.Lock()
+			up := run.active
+			run.active = ""
+			c.mu.Unlock()
+			if up != "" {
+				_ = c.disconnect(up)
+			}
+			return
+		}
 		if ok {
 			backoff = gt.backoffMin
 			if failed != "" {

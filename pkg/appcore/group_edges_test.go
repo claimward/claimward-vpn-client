@@ -159,6 +159,34 @@ func TestAFirstPassThatOutlivesItsRunTakesItsTunnelDown(t *testing.T) {
 	}
 }
 
+// A supervisor pass that succeeds after the group was stopped (the helper's
+// connect cannot be cancelled, and the stop gave up waiting) takes its tunnel
+// down: nothing owns it any more.
+func TestASupervisorPassThatOutlivesItsRunTakesItsTunnelDown(t *testing.T) {
+	var asked []string
+	a, b := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked)
+	c := worldOf(t, a, b)
+	groupWorld(t, c, a, b)
+	c.gt.afterPass = func() {
+		c.mu.Lock()
+		run := c.runs["campus"]
+		c.mu.Unlock()
+		run.cancel()
+	}
+	if err := c.ConnectGroup(context.Background(), "campus"); err != nil {
+		t.Fatal(err)
+	}
+	a.down.Store(true)
+	eventually(t, "the supervisor ended", func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.runs) == 0
+	})
+	if only(t, c, a.URL).Connected || only(t, c, b.URL).Connected {
+		t.Errorf("a tunnel is left up with no supervisor: %+v", c.Status().Servers)
+	}
+}
+
 // A search that is stopped is not a refusal, and asks nobody.
 func TestACancelledSearchAsksNobody(t *testing.T) {
 	c, vs, asked := fourServers(t)
