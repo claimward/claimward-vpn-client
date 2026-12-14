@@ -22,8 +22,8 @@ func fourServers(t *testing.T) (*Core, []*vpnServer, *[]string) {
 
 func TestGroupEditsAreRefusedAndKeptConsistent(t *testing.T) {
 	c, vs, _ := fourServers(t)
-	if _, ok := c.groupOfServer("::not a url"); ok {
-		t.Error("a bad URL is in a group")
+	if _, ok := c.groupOfServer("::not a url"); ok || !strings.Contains(logOf(c), "is not a server URL") {
+		t.Errorf("a bad URL is in a group, or passed unnoticed:\n%s", logOf(c))
 	}
 	// The URL itself is refused, not the group built around its empty shell.
 	if _, err := c.AddGroup("x", "::not a url", vs[2].URL); err == nil || strings.Contains(err.Error(), "not a server you added") {
@@ -148,8 +148,8 @@ func TestHealthJudgesTheTunnelAndTheHelper(t *testing.T) {
 	}
 	// A member from outside the group has no session to take over.
 	g, _ := c.group("campus")
-	if c.adoptSibling(ctx, g, "https://127.0.0.1:1") {
-		t.Error("adopted a session for an unknown server")
+	if c.adoptSibling(ctx, g, "https://127.0.0.1:1") || !strings.Contains(logOf(c), "no sign-in to share with https://127.0.0.1:1") {
+		t.Errorf("adopted a session for an unknown server, or passed unnoticed:\n%s", logOf(c))
 	}
 }
 

@@ -154,6 +154,7 @@ func (c *Core) group(name string) (Group, error) {
 func (c *Core) groupOfServer(server string) (Group, bool) {
 	canon, err := secureurl.Canonical(server)
 	if err != nil {
+		c.logf("group lookup: %q is not a server URL: %v", server, err)
 		return Group{}, false
 	}
 	c.mu.Lock()
@@ -428,6 +429,7 @@ func (c *Core) tryMember(ctx context.Context, g Group, url string) error {
 func (c *Core) adoptSibling(ctx context.Context, g Group, url string) bool {
 	_, _, p, err := c.resolve(ctx, url, "")
 	if err != nil {
+		c.logf("group %s: no sign-in to share with %s: %v", g.Name, url, err)
 		return false
 	}
 	for _, s := range g.Servers {
