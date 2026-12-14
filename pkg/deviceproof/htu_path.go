@@ -7,9 +7,6 @@ import "strings"
 // case hex, then dot segments are removed (5.2.4). Empty segments and encoded
 // reserved characters (%2F) are kept as they are.
 func normalizeEscapedPath(p string) string {
-	if p == "" {
-		return "/"
-	}
 	var b strings.Builder
 	for i := 0; i < len(p); i++ {
 		c := p[i]
