@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +48,9 @@ var ErrTenantRequired = errors.New("choose a tenant: you belong to several")
 // providers when none was chosen: ServerStatus.Providers lists them, and
 // SetProvider (or the providerID of Login) chooses.
 var ErrProviderRequired = errors.New("choose an identity provider: the server offers several")
+
+// ErrNotSignedIn is a connection at a server where the person has no session.
+var ErrNotSignedIn = errors.New("not signed in")
 
 // ErrUnknownServer is a call naming a server the person has not added.
 var ErrUnknownServer = errors.New("not a server you added")
@@ -79,6 +83,10 @@ type Core struct {
 	// newAuth builds a provider from its parameters (auth.New; replaced by
 	// tests).
 	newAuth func(auth.Config) (auth.Provider, error)
+	// runs are the failover groups being kept connected, by name (group.go).
+	runs map[string]*groupRun
+	// gt is the failover timing (defaultGroupTiming; replaced by tests).
+	gt groupTiming
 }
 
 // renewDelay brings a fresh bearer at 40% of what the lease has left: before
@@ -111,6 +119,8 @@ func New(cfg *Config) *Core {
 		renewAfter: renewDelay,
 		save:       SaveConfig,
 		newAuth:    auth.New,
+		runs:       map[string]*groupRun{},
+		gt:         defaultGroupTiming,
 	}
 }
 
@@ -153,6 +163,10 @@ func (c *Core) Config() Config {
 	defer c.mu.Unlock()
 	out := *c.cfg
 	out.Servers = append([]ServerEntry(nil), c.cfg.Servers...)
+	out.Groups = nil
+	for _, g := range c.cfg.Groups {
+		out.Groups = append(out.Groups, Group{Name: g.Name, Servers: append([]string(nil), g.Servers...)})
+	}
 	return out
 }
 
@@ -200,6 +214,10 @@ type ServerStatus struct {
 	DeviceUserCode        string `json:"device_user_code,omitempty"`
 	// LastError is why the helper last dropped this server's tunnel.
 	LastError string `json:"last_error,omitempty"`
+	// Group is the failover group the server belongs to ("" = none), and
+	// Standby says the group is connected through another of its members.
+	Group   string `json:"group,omitempty"`
+	Standby bool   `json:"standby,omitempty"`
 }
 
 // Status is a snapshot for the UI and tray. It never touches the network
@@ -209,6 +227,9 @@ type Status struct {
 	ConfigError     string         `json:"config_error,omitempty"`
 	HelperInstalled bool           `json:"helper_installed"`
 	Servers         []ServerStatus `json:"servers"`
+	// Groups are the failover groups, with the member each is connected
+	// through.
+	Groups []GroupStatus `json:"groups,omitempty"`
 	// Log is the connection-process log (most recent lines).
 	Log []string `json:"log,omitempty"`
 }
@@ -280,6 +301,15 @@ func (c *Core) Status() Status {
 	}
 	for _, url := range renew {
 		c.startRenewing(url)
+	}
+	out.Groups = c.groupStatuses(cfg)
+	for i := range out.Servers {
+		for _, g := range out.Groups {
+			if slices.Contains(g.Servers, out.Servers[i].URL) {
+				out.Servers[i].Group = g.Name
+				out.Servers[i].Standby = g.Active != "" && g.Active != out.Servers[i].URL
+			}
+		}
 	}
 	c.mu.Lock()
 	if n := len(c.log); n > 0 {
@@ -388,6 +418,7 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 		}
 	}
 	c.cfg.Servers = kept
+	c.dropMemberLocked(e.URL)
 	delete(c.state, e.URL)
 	c.disc.Forget(e.URL)
 	return c.persist()
@@ -559,7 +590,7 @@ func (c *Core) session(ctx context.Context, server string) (ServerEntry, *tokens
 		return e, nil, "", err
 	}
 	if sess == nil || sess.Bearer == "" {
-		return e, nil, "", errors.New("not signed in")
+		return e, nil, "", ErrNotSignedIn
 	}
 	if _, err := wgkey.ParsePrivate(sess.WGPrivateKey); err != nil {
 		return e, nil, "", fmt.Errorf("device key invalid, sign in again: %w", err)
@@ -667,7 +698,18 @@ func connectedMembers(r *hproto.Response) []exclusive.Member {
 // one of them or this one is exclusive: then the answer is an
 // *exclusive.Error naming the server in the way. A person in several tenants
 // who has chosen none gets ErrTenantRequired, with the tenants in Status.
+//
+// A server that belongs to a failover group is never connected alone: Connect
+// connects the group (ConnectGroup), which holds exactly one of its members.
 func (c *Core) Connect(ctx context.Context, server string) error {
+	if g, ok := c.groupOfServer(server); ok {
+		return c.ConnectGroup(ctx, g.Name)
+	}
+	return c.connect(ctx, server)
+}
+
+// connect is Connect for one server, whatever group it belongs to.
+func (c *Core) connect(ctx context.Context, server string) error {
 	e, sess, bearer, err := c.session(ctx, server)
 	if err != nil {
 		c.logf("connect: %v", err)
@@ -813,7 +855,16 @@ func (c *Core) keepRenewing(ctx context.Context, server string) {
 
 // Disconnect tears a server's tunnel down; the helper gives the address back
 // to the server (deregisters) rather than leave it held until the lease ends.
-func (c *Core) Disconnect(_ context.Context, server string) error {
+// For a member of a failover group it disconnects the group.
+func (c *Core) Disconnect(ctx context.Context, server string) error {
+	if g, ok := c.groupOfServer(server); ok {
+		return c.DisconnectGroup(ctx, g.Name)
+	}
+	return c.disconnect(server)
+}
+
+// disconnect is Disconnect for one server, whatever group it belongs to.
+func (c *Core) disconnect(server string) error {
 	e, err := c.entry(server)
 	if err != nil {
 		return err
@@ -837,6 +888,7 @@ func (c *Core) Disconnect(_ context.Context, server string) error {
 // DisconnectAll tears every tunnel down.
 func (c *Core) DisconnectAll(_ context.Context) error {
 	c.logf("disconnecting from every server…")
+	c.stopAllGroups()
 	c.mu.Lock()
 	helper := c.helper
 	for _, s := range c.state {

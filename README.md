@@ -315,6 +315,7 @@ logo) is read at run time from the server's
 | `version` | `2`. A v0.9 file (`server_url`, `provider`, `github_client_id`, `oidc_*`) is migrated once on first load, and its session is adopted by the matching server |
 | `servers[].url` | `https://` only (`http://` is accepted for a loopback address, for development); must also be listed in the helper's `servers`, which follow the same rule |
 | `servers[].provider` | optional: the provider id chosen from the server's document; asked for when the server offers several |
+| `groups[]` | optional failover groups: `{"name": "campus", "servers": ["https://a.example", "https://b.example"]}`, members being URLs of `servers`, in priority order (see below) |
 | `socket_path` | optional; default `/var/run/claimward-helper.sock`, `C:\ProgramData\Claimward\helper.sock` on Windows. Override: `CLAIMWARD_HELPER_SOCKET` |
 
 `CLAIMWARD_HELPER_SOCKET` is the only environment override; the v0.9 variables
@@ -332,6 +333,42 @@ while any other is connected, and any other is refused while an exclusive one
 is: `appcore` and the helper both return `*exclusive.Error`, which names the
 blocking server. Sessions are stored per server (canonical URL + provider id),
 and requests carry `Claimward-Provider`.
+
+### Failover groups (v0.13.0)
+
+A group is an ordered list of at least two mutually independent, equivalent
+servers (a server is in at most one group). Connecting any member (`Connect`,
+or `ConnectGroup(name)`) keeps **one** tunnel, through the first member that
+answers; when it stops answering, the client enrolls on the next.
+
+- **Approval is per member.** Each member goes through the same helper check
+  as a server connected alone (pre-approved or approved by the OS); a member
+  that is not approved is skipped with its error and is never asked to
+  enroll. Membership approves nothing.
+- **Detection.** Every 5 s the active member is checked: the helper still
+  holds its tunnel and its discovery document answers within 5 s. Three
+  consecutive failures (about 15 s) trigger the failover; one healthy check
+  resets the count. A failed renewal alone (an expired session, a 5xx) does
+  not.
+- **Sticky.** A primary that comes back is not returned to while the current
+  member is healthy; disconnect and connect the group to start again from the
+  top. The member that just failed is tried last.
+- **Nobody answers.** Passes repeat with a backoff of 2 s doubling to 60 s,
+  until the group is disconnected, unless every failure needs the person (not
+  approved, not signed in, tenant or provider to choose, exclusive): then the
+  group stops and says why.
+- **Consequences.** The servers have their own address pools: a failover
+  changes the tunnel address and breaks the TCP sessions that ran through the
+  old tunnel. The same identity provider is expected on every member; a
+  session made at one member is copied to a sibling with the same provider
+  kind, issuer and client id.
+- **Limit.** A member whose data plane died while its discovery document
+  still answers is not detected.
+- The switch is `appcore`'s, not the helper's: `appcore` holds the sessions
+  and bearers, the helper stays unaware of groups. `Status.Groups` and
+  `ServerStatus.Group/Standby` (and `appvm.ServerRow`) show the active member.
+- The file stays version 2; a client older than v0.13.0 ignores `groups` and
+  drops it when it rewrites the file.
 
 The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `group` (default
 `admin` on macOS, `claimward` on Linux, `Claimward Users` on Windows) and

@@ -43,6 +43,8 @@ const provID = "uni"
 type vpnServer struct {
 	*httptest.Server
 	exclusive atomic.Bool
+	// down makes every request answer 503: a server that stopped answering.
+	down atomic.Bool
 }
 
 func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnServer {
@@ -84,7 +86,13 @@ func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnSer
 		worldMu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	})
-	v.Server = httptest.NewServer(mux)
+	v.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if v.down.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 	t.Cleanup(v.Close)
 	return v
 }
@@ -94,6 +102,12 @@ func newVPNServer(t *testing.T, name string, solo bool, asked *[]string) *vpnSer
 // directory of the test's own.
 func worldOf(t *testing.T, servers ...*vpnServer) *Core {
 	t.Helper()
+	return worldApproving(t, servers, servers...)
+}
+
+// worldApproving is worldOf where the helper is allowed to reach only approved.
+func worldApproving(t *testing.T, approved []*vpnServer, servers ...*vpnServer) *Core {
+	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
@@ -101,8 +115,10 @@ func worldOf(t *testing.T, servers ...*vpnServer) *Core {
 
 	var urls []string
 	var entries []ServerEntry
-	for _, s := range servers {
+	for _, s := range approved {
 		urls = append(urls, s.URL)
+	}
+	for _, s := range servers {
 		entries = append(entries, ServerEntry{URL: s.URL, Provider: provID})
 	}
 	h := helper.New(helper.Config{Servers: urls}, "linux", "app-test", slog.New(slog.NewTextHandler(io.Discard, nil)))

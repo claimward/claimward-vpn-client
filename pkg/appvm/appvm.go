@@ -96,6 +96,11 @@ type ServerRow struct {
 	LoggedIn  bool   `json:"logged_in"`
 	Connected bool   `json:"connected"`
 	Selected  bool   `json:"selected"`
+	// Group is the failover group the server belongs to ("" = none); Standby
+	// says the group is connected through another of its members, so this row
+	// is the spare, not the active one.
+	Group   string `json:"group,omitempty"`
+	Standby bool   `json:"standby,omitempty"`
 	// Tunnel is the row's live tunnel, nil while it is not connected.
 	Tunnel *TunnelInfo `json:"tunnel"`
 }
@@ -824,7 +829,7 @@ func (m *Model) snapshot() State {
 		Servers:       []ServerRow{},
 	}
 	for i, r := range g.Servers {
-		row := ServerRow{URL: r.URL, Name: rowName(r), Exclusive: r.Exclusive, LoggedIn: r.LoggedIn, Connected: r.Connected, Selected: r.URL == st.URL, Tunnel: tunnelInfo(r)}
+		row := ServerRow{URL: r.URL, Name: rowName(r), Exclusive: r.Exclusive, LoggedIn: r.LoggedIn, Connected: r.Connected, Selected: r.URL == st.URL, Group: r.Group, Standby: r.Standby, Tunnel: tunnelInfo(r)}
 		if row.Selected {
 			s.Tunnel = row.Tunnel
 			s.ServerIndex = i
@@ -858,6 +863,9 @@ func (m *Model) snapshot() State {
 		s.Headline, s.TrayText = "Connected", "Claimward: connected"
 		if st.AssignedIP != "" {
 			s.TrayText += " (" + st.AssignedIP + ")"
+		}
+		if st.Group != "" {
+			s.TrayText += " [" + st.Group + "]"
 		}
 		if n := connectedCount(g); n > 1 {
 			s.TrayText = fmt.Sprintf("Claimward: connected to %d servers", n)
