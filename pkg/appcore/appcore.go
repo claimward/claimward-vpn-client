@@ -428,8 +428,10 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 		dissolves := len(g.Servers)-1 < 2
 		switch {
 		case run == nil:
-		case run.active != e.URL && !dissolves:
-			// A standby member leaves; the active one stays connected.
+		case run.active != "" && run.active != e.URL && !dissolves:
+			// A standby member leaves; the active one stays connected. While
+			// the group is searching nobody is active: a connect to this
+			// member may be in flight, so the run is stopped instead.
 			standby, run = true, nil
 		}
 		if run != nil {
@@ -444,6 +446,9 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 	}
 	c.cfg.Servers = kept
 	c.dropMemberLocked(e.URL)
+	if run != nil {
+		delete(c.ended, run.name)
+	}
 	if err := c.persist(); err != nil {
 		c.cfg.Servers, c.cfg.Groups = oldServers, oldGroups
 		if run != nil {

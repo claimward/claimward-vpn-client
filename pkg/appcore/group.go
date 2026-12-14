@@ -342,13 +342,23 @@ func (c *Core) LoginGroup(ctx context.Context, name, providerID string) error {
 // server not answering) the group keeps trying in the background with a
 // backoff -- Status says "searching" -- until DisconnectGroup.
 func (c *Core) ConnectGroup(ctx context.Context, name string) error {
-	g, err := c.group(name)
-	if err != nil {
-		return err
-	}
 	rctx, cancel := context.WithCancel(context.Background())
 	run := &groupRun{name: name, cancel: cancel, done: make(chan struct{}), members: map[string]string{}}
+	// The group is looked up and its run registered in one critical section: a
+	// removal in between would leave a run for a group that no longer exists.
 	c.mu.Lock()
+	var g Group
+	found := false
+	for _, cg := range c.cfg.Groups {
+		if cg.Name == name {
+			g, found = Group{Name: cg.Name, Servers: slices.Clone(cg.Servers)}, true
+		}
+	}
+	if !found {
+		c.mu.Unlock()
+		cancel()
+		return ErrUnknownGroup
+	}
 	if c.runs[name] != nil {
 		c.mu.Unlock()
 		cancel()

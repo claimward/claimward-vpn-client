@@ -146,6 +146,51 @@ func TestRemovingTheActiveMemberStopsTheGroup(t *testing.T) {
 	}
 }
 
+// Removing a member of a searching group stops the search.
+func TestRemovingAMemberWhileSearchingStopsTheSearch(t *testing.T) {
+	c, vs := threeMembers(t)
+	ctx := context.Background()
+	for _, v := range vs {
+		v.down.Store(true)
+	}
+	_ = c.ConnectGroup(ctx, "campus")
+	if g := groupOf(t, c); g.State != "searching" {
+		t.Fatalf("setup: %+v", g)
+	}
+	// While searching nobody is active, so no member is a standby: a connect
+	// to the removed one may be in flight, and the run stops with it.
+	if err := c.RemoveServer(ctx, vs[1].URL); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	n := len(c.runs)
+	c.mu.Unlock()
+	if g := groupOf(t, c); n != 0 || g.State != "disconnected" {
+		t.Errorf("%d runs, group %+v", n, g)
+	}
+}
+
+// ConnectGroup and RemoveGroup racing leave no run behind a removed group.
+func TestAConnectRacingARemovalLeavesNoRun(t *testing.T) {
+	c, vs := threeMembers(t)
+	ctx := context.Background()
+	for i := 0; i < 20; i++ {
+		done := make(chan struct{})
+		go func() { _ = c.ConnectGroup(ctx, "campus"); close(done) }()
+		_ = c.RemoveGroup(ctx, "campus")
+		<-done
+		c.mu.Lock()
+		n := len(c.runs)
+		c.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("round %d: %d runs left for a removed group", i, n)
+		}
+		if _, err := c.AddGroup("campus", vs[0].URL, vs[1].URL, vs[2].URL); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // RemoveServer, too, closes the gap: nothing connects the member between the
 // configuration change and the tunnel coming down.
 func TestRemoveServerLeavesNoGapToConnectIn(t *testing.T) {

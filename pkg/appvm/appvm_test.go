@@ -648,6 +648,7 @@ func TestAConnectedGroupWhoseActiveRowIsNotYetConnectedOffersNoNoOpConnect(t *te
 	st := clone(twoServers)
 	st.Servers[0].Group, st.Servers[1].Group = "g", "g"
 	st.Groups = []appcore.GroupStatus{{Name: "g", Servers: []string{st.Servers[0].URL, st.Servers[1].URL}, Active: st.Servers[1].URL, State: "connected"}}
+	st.Servers[0].Connected, st.Servers[1].Connected = false, false
 	h := newHarness(t, st)
 	h.Refresh()
 	if s := h.State(); s.Can.Connect || !s.Can.Disconnect {
