@@ -75,4 +75,6 @@ func TestCheckComparesHTUNormalised(t *testing.T) {
 	wantErr(t, "other host", pr.Check(e), "htu differs")
 	e.URL = "http://x"
 	wantErr(t, "bad expected URL", pr.Check(e), "not https")
+	pr.Claims.HTU = "https://vpn.example.org/a?x=1"
+	wantErr(t, "bad claimed URL", pr.Check(goodExpect()), "has a query")
 }
