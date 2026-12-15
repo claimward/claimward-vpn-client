@@ -590,6 +590,53 @@ func TestReadBlobModeAndSizeBoundaries(t *testing.T) {
 	}
 }
 
+func TestReadBlobAcceptsOwnerOnlyModes(t *testing.T) {
+	if !strictModes {
+		t.Skip("no Unix modes here")
+	}
+	for _, m := range []os.FileMode{0o400, 0o500, 0o600, 0o700} {
+		dir := filepath.Join(t.TempDir(), "d")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "k")
+		if err := os.WriteFile(p, []byte{1, 2, 3}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, m); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := readBlob(p); err != nil {
+			t.Errorf("owner-only file mode %o refused: %v", m, err)
+		}
+	}
+}
+
+func TestReadBlobNeverReturnsMoreThanTheBound(t *testing.T) {
+	p := keyPath(t)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, bytes.Repeat([]byte{1}, 10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := afterLstat
+	t.Cleanup(func() { afterLstat = old })
+	afterLstat = func() {
+		// The same file grows between the check and the read.
+		if err := os.WriteFile(p, bytes.Repeat([]byte{2}, maxBlobFile+100), 0o600); err != nil {
+			t.Error(err)
+		}
+	}
+	b, err := readBlob(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) != maxBlobFile {
+		t.Fatalf("read %d bytes, want exactly %d", len(b), maxBlobFile)
+	}
+}
+
 func TestMaxBlobFileIsPinned(t *testing.T) {
 	if maxBlobFile != 4096 {
 		t.Fatalf("maxBlobFile = %d: a real blob is a few hundred bytes, the bound must stay small", maxBlobFile)
