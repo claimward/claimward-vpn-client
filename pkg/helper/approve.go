@@ -92,6 +92,15 @@ func (s *Server) revokeAs(p Peer, spec *hproto.ConnectSpec) hproto.Response {
 	if _, err := s.approvals.remove(server); err != nil {
 		return hproto.Response{Error: "forget the approval: " + err.Error()}
 	}
+	// The keys the helper held for the server go with its approval: the
+	// caller's own, or every user's when an administrator revokes.
+	owner := p.ID
+	if p.Admin {
+		owner = ""
+	}
+	if _, err := s.keys.forget(server, owner); err != nil {
+		s.log.Warn("forget the held keys", "server", server, "err", err)
+	}
 	s.mu.Lock()
 	old := s.stopLocked(server)
 	s.clearErrLocked(server)

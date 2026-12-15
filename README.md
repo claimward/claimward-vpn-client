@@ -312,6 +312,23 @@ file and its directory entry are flushed before `Open` returns, and a helper tha
 a race on the first start uses the winner's key.
 The unit tests use a fake enclave; the real one is not exercised in CI.
 
+For such a server the WireGuard private key is made and held by the root helper, not
+by the app (design 7.6): malware running as the person cannot copy a key that lives in
+root's memory and in a root-only file. The app asks the helper for the public half
+(`public_key` action, `helperclient.PublicKey`); no response carries the private key, and
+`ConnectSpec.PrivateKey` is empty for these servers. The key is per server and per user
+(one user cannot ask for or replace another's) and is kept in `keys` (default: a `keys`
+directory beside the approvals file, root-only; a held key that is unreadable or not
+root's is an error, never a reason to make another). Migration: the first time, the app
+hands over the key it held in its keychain; the helper adopts it, so the server sees
+the same public key, and the app then erases its copy. Revoking a server drops its keys.
+A server that does not ask for a proof keeps the old rule (the app's own key); the
+helper answers `wg_key_not_held` for it. Needs a helper with the `public_key` action: an
+older helper makes a connection to a proof-asking server fail, and the app never falls
+back to a key of its own there. On Windows the key file's protection is the
+inherited, protected DACL of the directory; it is not read. This release does not yet
+make the helper send the device proof when it enrolls.
+
 `client.Client.Device` (a `client.DeviceKey`, which `machinekey.Key` satisfies) makes
 `Enroll` carry the proof. A client that holds no nonce yet sends a bootstrap proof
 (`deviceproof.BuildBootstrap`: no `nonce` claim, signed like any other) on that first
@@ -380,7 +397,7 @@ is: `appcore` and the helper both return `*exclusive.Error`, which names the
 blocking server. Sessions are stored per server (canonical URL + provider id),
 and requests carry `Claimward-Provider`.
 
-The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `group` (default
+The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `keys` (the directory of held WireGuard keys), `group` (default
 `admin` on macOS, `claimward` on Linux, `Claimward Users` on Windows) and
 `socket`.
 

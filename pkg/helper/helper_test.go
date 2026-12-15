@@ -81,10 +81,11 @@ func helperFor(t *testing.T, servers ...string) (*helperclient.Client, *Server, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
-	s := New(Config{Servers: servers, Approvals: filepath.Join(dir, "approved.json")}, "linux", "app-test", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	s := New(Config{Servers: servers, Approvals: filepath.Join(dir, "approved.json"), Keys: filepath.Join(dir, "keys")}, "linux", "app-test", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// A test stands in for root and for the system: the approvals file is
 	// ours, and no consent is given unless the test says so.
 	s.approvals.verify = nil
+	s.keys.verify = nil
 	s.UseAuthorizer(AuthorizerFunc(func(context.Context, Approval) error { return ErrDenied }))
 	var ups []wgtun.Config
 	s.up = func(c wgtun.Config) (Tunnel, error) { ups = append(ups, c); return &fakeTunnel{}, nil }

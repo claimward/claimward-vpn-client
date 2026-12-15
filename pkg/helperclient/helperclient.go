@@ -34,6 +34,32 @@ func (c *Client) Connect(spec hproto.ConnectSpec) (*hproto.Response, error) {
 	return c.call(60*time.Second, hproto.Request{Action: hproto.ActionConnect, Connect: &spec}, spec.ServerURL)
 }
 
+// ErrKeyNotHeld says the server does not ask for a device proof, so the helper
+// holds no WireGuard key for it: the app keeps its own (PublicKey).
+var ErrKeyNotHeld = errors.New("the helper holds no WireGuard key for this server")
+
+// PublicKey is the public half (base64) of the WireGuard key the helper holds
+// for the server and this user, made if there is none. legacyPrivateKey is the
+// key the app held before, "" if it has none: the helper adopts it when it holds
+// no key yet (the migration), so the server keeps seeing the same public key.
+// The helper never returns a private key. A server that does not ask for a
+// device proof gives an error for which errors.Is(err, ErrKeyNotHeld) holds.
+func (c *Client) PublicKey(serverURL, legacyPrivateKey string) (string, error) {
+	resp, err := c.call(30*time.Second, hproto.Request{Action: hproto.ActionPublicKey,
+		Connect: &hproto.ConnectSpec{ServerURL: serverURL, PrivateKey: legacyPrivateKey}}, serverURL)
+	if err != nil {
+		var r *RefusalError
+		if errors.As(err, &r) && r.Code == hproto.ErrKeyNotHeld {
+			return "", fmt.Errorf("%w: %s", ErrKeyNotHeld, r.Message)
+		}
+		return "", err
+	}
+	if resp.PublicKey == "" {
+		return "", errors.New("helper: no public key in the answer")
+	}
+	return resp.PublicKey, nil
+}
+
 // Tenants asks the helper which tenants the bearer may connect to at the
 // server, signed in with the provider.
 func (c *Client) Tenants(serverURL, provider, bearer string) (*hproto.Response, error) {

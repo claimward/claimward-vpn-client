@@ -533,13 +533,7 @@ func (c *Core) Login(ctx context.Context, server, providerID string) error {
 	sess.RefreshToken = tok.Refresh
 	sess.Expiry = tok.Expiry
 	sess.Tenant = ""
-	if sess.WGPrivateKey == "" {
-		pair, kerr := wgkey.Generate()
-		if kerr != nil {
-			return kerr
-		}
-		sess.WGPrivateKey = pair.Private.String()
-	}
+	// The device key is made, or handed to the helper, by session (deviceKey).
 	c.mu.Lock()
 	s := c.st(e.URL)
 	s.tenants, s.tenantRequired = nil, false
@@ -561,24 +555,68 @@ func (c *Core) session(ctx context.Context, server string) (ServerEntry, *tokens
 	if sess == nil || sess.Bearer == "" {
 		return e, nil, "", errors.New("not signed in")
 	}
-	if _, err := wgkey.ParsePrivate(sess.WGPrivateKey); err != nil {
-		return e, nil, "", fmt.Errorf("device key invalid, sign in again: %w", err)
+	pub, keyChanged, err := c.deviceKey(e, sess)
+	if err != nil {
+		return e, nil, "", err
 	}
 	provider, err := c.newAuth(authConfig(p))
 	if err != nil {
 		return e, nil, "", err
 	}
 	host, _ := os.Hostname()
-	bearer, changed, err := bearerFor(ctx, provider, sess, host)
+	bearer, changed, err := bearerFor(ctx, provider, sess, pub, host)
 	if err != nil {
 		return e, nil, "", err
 	}
-	if changed {
+	if changed || keyChanged {
 		if err := tokenstore.Save(key, sess); err != nil {
 			return e, nil, "", err
 		}
 	}
 	return e, sess, bearer, nil
+}
+
+// deviceKey is the public half of the device's WireGuard key at a server, and
+// whether sess changed. A server that asks for a device proof has its key made
+// and kept by the helper (design 7.6), as root, where malware running as the
+// person cannot copy it: the key this app held before is handed over once (the
+// helper adopts it, so the server sees the same public key) and then forgotten
+// from sess. Any other server keeps the app's own key, made here when missing.
+//
+// An old helper that does not know the action, or one that cannot make the key,
+// is an error: the key of such a server is never made in the app.
+func (c *Core) deviceKey(e ServerEntry, sess *tokenstore.Session) (pub string, changed bool, err error) {
+	var doc *protocol.Configuration
+	if d := c.discClient(); d != nil {
+		doc, _ = d.Cached(e.URL)
+	}
+	if doc != nil && doc.DeviceApproval.AsksForProof() {
+		c.mu.Lock()
+		helper := c.helper
+		c.mu.Unlock()
+		pub, err := helper.PublicKey(e.URL, sess.WGPrivateKey)
+		if err == nil {
+			changed = sess.WGPrivateKey != ""
+			sess.WGPrivateKey = ""
+			return pub, changed, nil
+		}
+		if !errors.Is(err, helperclient.ErrKeyNotHeld) {
+			return "", false, fmt.Errorf("the helper's device key: %w", err)
+		}
+	}
+	if sess.WGPrivateKey == "" {
+		pair, kerr := wgkey.Generate()
+		if kerr != nil {
+			return "", false, kerr
+		}
+		sess.WGPrivateKey = pair.Private.String()
+		changed = true
+	}
+	pair, err := wgkey.ParsePrivate(sess.WGPrivateKey)
+	if err != nil {
+		return "", false, fmt.Errorf("device key invalid, sign in again: %w", err)
+	}
+	return pair.Public.String(), changed, nil
 }
 
 // Tenants asks a server, through the helper, which tenants the person may
@@ -918,16 +956,12 @@ func nameFromToken(tok string) string {
 // and the token for the server is the one that registration returns; the
 // session's refresh token is then replaced, since the provider rotates them,
 // and changed says the session must be saved.
-func bearerFor(ctx context.Context, provider auth.Provider, sess *tokenstore.Session, device string) (bearer string, changed bool, err error) {
+func bearerFor(ctx context.Context, provider auth.Provider, sess *tokenstore.Session, pub, device string) (bearer string, changed bool, err error) {
 	reg, ok := provider.(auth.KeyRegistrar)
 	if !ok {
 		return sess.Bearer, false, nil
 	}
-	pair, err := wgkey.ParsePrivate(sess.WGPrivateKey)
-	if err != nil {
-		return "", false, fmt.Errorf("device key invalid, sign in again: %w", err)
-	}
-	tok, err := reg.RegisterKey(ctx, &auth.Token{Value: sess.Bearer, Kind: auth.Kind(sess.BearerKind), Expiry: sess.Expiry, Refresh: sess.RefreshToken}, pair.Public.String(), device)
+	tok, err := reg.RegisterKey(ctx, &auth.Token{Value: sess.Bearer, Kind: auth.Kind(sess.BearerKind), Expiry: sess.Expiry, Refresh: sess.RefreshToken}, pub, device)
 	if err != nil {
 		return "", false, err
 	}

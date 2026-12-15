@@ -195,6 +195,12 @@ func checkOwner(path string) error {
 	return checkPath(path)
 }
 
+// checkSecret is checkOwner for a file that holds a secret (the WireGuard keys
+// the helper keeps). It checks who owns and may write it; whether somebody
+// else may READ it rests on the DACL it inherits from the helper's protected
+// directory (SYSTEM and Administrators only), which this does not read.
+func checkSecret(path string) error { return checkOwner(path) }
+
 // pathOwner is the SID, as a string, of the owner of a file or directory.
 func pathOwner(path string) (string, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
