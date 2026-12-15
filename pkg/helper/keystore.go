@@ -75,7 +75,10 @@ type keyStore struct {
 	// generate makes a key pair; nil is wgkey.Generate. A field so that a
 	// failing random source can be tested.
 	generate func() (wgkey.Pair, error)
-	mu       sync.Mutex
+	// open opens a key file for reading; nil is openKey. A field so that a
+	// read that fails midway can be tested.
+	open func(path string) (io.ReadCloser, error)
+	mu   sync.Mutex
 }
 
 // path is the file of (server, owner): a hash, so the name carries neither
@@ -101,10 +104,17 @@ func (k *keyStore) check(path string) error {
 
 // readFile reads and checks one key file.
 func (k *keyStore) readFile(path string) (keyFile, wgkey.Pair, error) {
+	if err := k.check(k.dir); err != nil { // a missing directory is ErrNotExist: nothing held
+		return keyFile{}, wgkey.Pair{}, err
+	}
 	if err := k.check(path); err != nil {
 		return keyFile{}, wgkey.Pair{}, err
 	}
-	fh, err := os.Open(path)
+	open := k.open
+	if open == nil {
+		open = func(p string) (io.ReadCloser, error) { return openKey(p) }
+	}
+	fh, err := open(path)
 	if err != nil {
 		return keyFile{}, wgkey.Pair{}, err
 	}
@@ -116,11 +126,15 @@ func (k *keyStore) readFile(path string) (keyFile, wgkey.Pair, error) {
 	return parseKeyFile(b)
 }
 
-// resolve is the key held for (server, owner). With none held it adopts
-// legacy (a base64 private key the app held before; "" for none) and else makes
-// a new one, and keeps it. A key that is held but unreadable is an error, not
-// a reason to make another: that would silently change the device's identity.
-func (k *keyStore) resolve(server, owner, legacy string) (wgkey.Pair, error) {
+// resolve is the key held for (server, owner); with none held it makes a new
+// one and keeps it. ⛔ It never takes a key from a request (design 7.6): a key
+// a caller could name would be a key malware could plant. A key that is held
+// but unreadable is an error, not a reason to make another: that would
+// silently change the device's identity.
+func (k *keyStore) resolve(server, owner string) (wgkey.Pair, error) {
+	if server == "" || owner == "" {
+		return wgkey.Pair{}, errors.New("no server or owner to hold a key for")
+	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	path := k.path(server, owner)
@@ -134,15 +148,7 @@ func (k *keyStore) resolve(server, owner, legacy string) (wgkey.Pair, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		return wgkey.Pair{}, fmt.Errorf("held key %s: %w (remove it to make a new one)", path, err)
 	}
-	if legacy != "" {
-		pair, err = wgkey.ParsePrivate(legacy)
-		if err == nil && pair.Private == ([32]byte{}) {
-			err = errors.New("all-zero key")
-		}
-		if err != nil {
-			return wgkey.Pair{}, fmt.Errorf("private key: %w", err)
-		}
-	} else if pair, err = k.newPair(); err != nil {
+	if pair, err = k.newPair(); err != nil {
 		return wgkey.Pair{}, fmt.Errorf("make a key: %w", err)
 	}
 	if err := k.write(path, keyFile{Version: keyFileVersion, Server: server, Owner: owner, PrivateKey: pair.Private.String()}); err != nil {
@@ -177,6 +183,9 @@ func (k *keyStore) write(path string, f keyFile) error {
 	if err == nil {
 		err = os.Rename(tmp, path)
 	}
+	if err == nil {
+		err = syncDir(k.dir)
+	}
 	if err != nil {
 		_ = os.Remove(tmp)
 	}
@@ -184,7 +193,10 @@ func (k *keyStore) write(path string, f keyFile) error {
 }
 
 // forget removes the keys held for server: owner's alone, or every owner's
-// when owner is "". It says how many it removed.
+// when owner is "". It says how many it removed. A directory with more than
+// maxKeyFiles entries is an error, never a silent truncation that would leave
+// keys of a revoked server behind. (A caller that is not an administrator
+// revokes its own key alone: the other users' keys stay; see the README.)
 func (k *keyStore) forget(server, owner string) (int, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -196,7 +208,7 @@ func (k *keyStore) forget(server, owner string) (int, error) {
 		return 0, err
 	}
 	if len(ents) > maxKeyFiles {
-		ents = ents[:maxKeyFiles]
+		return 0, fmt.Errorf("%s holds more than %d entries: refusing to judge them; remove the strays", k.dir, maxKeyFiles)
 	}
 	n := 0
 	var errs []error

@@ -522,11 +522,14 @@ func (s *Server) enrollAs(p Peer, spec *hproto.ConnectSpec, gen uint64, member *
 	}
 	if doc != nil && doc.DeviceApproval.AsksForProof() {
 		// ⛔ A server that asks for a device proof gets the key the helper
-		// holds (design 7.6): the one in the request, if any, is only the
-		// migration of the app's old key, adopted when the helper holds none.
+		// holds (design 7.6); the one in the request, if any, is ignored.
 		var err error
-		if pair, err = s.keys.resolve(server, p.ID, spec.PrivateKey); err != nil {
+		if pair, err = s.keys.resolve(server, p.ID); err != nil {
 			return hproto.Response{Error: "device key: " + err.Error()}
+		}
+		if spec.PrivateKey != "" && spec.PrivateKey != pair.Private.String() {
+			// the app and the helper disagree about who holds the key
+			s.log.Warn("connect spec carries a key other than the held one; ignored", "server", server)
 		}
 		held := *spec
 		held.PrivateKey = pair.Private.String() // the session renews with it, in this process's memory

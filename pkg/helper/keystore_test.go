@@ -2,11 +2,15 @@ package helper
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/claimward/claimward-vpn-client/pkg/wgkey"
 )
@@ -116,18 +120,18 @@ func TestKeyFileNamesAreHashes(t *testing.T) {
 func TestAHeldKeySurvivesARestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "keys")
 	a := &keyStore{dir: dir}
-	first, err := a.resolve("https://s", "u", "")
+	first, err := a.resolve("https://s", "u")
 	if err != nil {
 		t.Fatal(err)
 	}
-	again, err := (&keyStore{dir: dir}).resolve("https://s", "u", "")
+	again, err := (&keyStore{dir: dir}).resolve("https://s", "u")
 	if err != nil || again.Private != first.Private {
 		t.Fatalf("after a restart: %v", err)
 	}
-	if other, _ := a.resolve("https://s", "v", ""); other.Private == first.Private {
+	if other, _ := a.resolve("https://s", "v"); other.Private == first.Private {
 		t.Error("two owners share a key")
 	}
-	if other, _ := a.resolve("https://t", "u", ""); other.Private == first.Private {
+	if other, _ := a.resolve("https://t", "u"); other.Private == first.Private {
 		t.Error("two servers share a key")
 	}
 }
@@ -139,7 +143,7 @@ func TestForgetNamesWhatItRemoves(t *testing.T) {
 		t.Fatalf("no directory: %d %v", n, err)
 	}
 	for _, c := range [][2]string{{"https://s", "u"}, {"https://s", "v"}, {"https://t", "u"}} {
-		if _, err := k.resolve(c[0], c[1], ""); err != nil {
+		if _, err := k.resolve(c[0], c[1]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -164,22 +168,105 @@ func TestForgetNamesWhatItRemoves(t *testing.T) {
 	}
 }
 
-func TestForgetReadsAtMostSoManyEntries(t *testing.T) {
+func TestForgetRefusesAnOverfullDirectory(t *testing.T) {
 	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
-	if _, err := k.resolve("https://s", "u", ""); err != nil {
+	if _, err := k.resolve("https://s", "u"); err != nil {
 		t.Fatal(err)
 	}
-	// maxKeyFiles entries that sort before the key fill the bound.
+	// the key plus maxKeyFiles other entries exceed the bound.
 	for i := 0; i < maxKeyFiles; i++ {
 		if err := os.WriteFile(filepath.Join(k.dir, fmt.Sprintf("!%05d.txt", i)), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n, err := k.forget("https://s", "u"); err != nil || n != 0 {
-		t.Errorf("beyond the bound: %d %v", n, err)
+	if n, err := k.forget("https://s", "u"); err == nil || n != 0 {
+		t.Errorf("beyond the bound: %d %v (must be an error, not a silent truncation)", n, err)
 	}
 	if _, _, err := k.readFile(k.path("https://s", "u")); err != nil {
-		t.Errorf("the key beyond the bound was touched: %v", err)
+		t.Errorf("the key was touched: %v", err)
+	}
+}
+
+// resolve never takes a key from anywhere but its own generator, and refuses
+// an empty server or owner.
+func TestResolveRefusesAnEmptyOwnerOrServer(t *testing.T) {
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	for _, c := range [][2]string{{"", "u"}, {"https://s", ""}, {"", ""}} {
+		if _, err := k.resolve(c[0], c[1]); err == nil {
+			t.Errorf("resolve(%q, %q) made a key", c[0], c[1])
+		}
+	}
+	if _, err := os.Stat(k.dir); !os.IsNotExist(err) {
+		t.Errorf("a refused call left the directory: %v", err)
+	}
+}
+
+// Many callers at once end with one key: the one every caller was given.
+func TestConcurrentResolveMakesOneKey(t *testing.T) {
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	const n = 32
+	got := make([]wgkey.Pair, n)
+	errs := make([]error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got[i], errs[i] = k.resolve("https://s", "u")
+		}()
+	}
+	wg.Wait()
+	for i := range got {
+		if errs[i] != nil {
+			t.Fatal(errs[i])
+		}
+		if got[i].Private != got[0].Private {
+			t.Fatalf("caller %d got another key", i)
+		}
+	}
+	held, _, err := k.readFile(k.path("https://s", "u"))
+	if err != nil || held.PrivateKey != got[0].Private.String() {
+		t.Errorf("the file differs from what was handed out: %v", err)
+	}
+}
+
+// A symbolic link in place of a key file is not followed.
+func TestAKeyFileThatIsALinkIsRefused(t *testing.T) {
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	if _, err := k.resolve("https://s", "u"); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(k.dir, "real")
+	p := k.path("https://s", "u")
+	if err := os.Rename(p, real); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, p); err != nil {
+		t.Skip("no symbolic links here")
+	}
+	if _, _, err := k.readFile(p); err == nil {
+		t.Skip("this platform follows links on open") // windows
+	}
+	if _, err := k.resolve("https://s", "u"); err == nil {
+		t.Error("a linked key file was used, or replaced")
+	}
+}
+
+// The directory is checked as well as the file.
+func TestTheKeyDirectoryIsVerifiedOnRead(t *testing.T) {
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	if _, err := k.resolve("https://s", "u"); err != nil {
+		t.Fatal(err)
+	}
+	boom := errors.New("not root's")
+	k.verify = func(p string) error {
+		if p == k.dir {
+			return boom
+		}
+		return nil
+	}
+	if _, err := k.resolve("https://s", "u"); err == nil || !errors.Is(err, boom) {
+		t.Errorf("an unverified directory: %v", err)
 	}
 }
 
@@ -191,15 +278,15 @@ func TestTheKeyStoreNamesEachFailure(t *testing.T) {
 		if err := os.Mkdir(k.path(server, owner), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_, err := k.resolve(server, owner, "")
-		if err == nil || !strings.Contains(err.Error(), "is a directory") || !strings.Contains(err.Error(), "held key") {
+		_, err := k.resolve(server, owner)
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") || !strings.Contains(err.Error(), "held key") {
 			t.Errorf("%v", err)
 		}
 	})
 	t.Run("no random source", func(t *testing.T) {
 		k := &keyStore{dir: filepath.Join(t.TempDir(), "keys"),
 			generate: func() (wgkey.Pair, error) { return wgkey.Pair{}, fmt.Errorf("no entropy") }}
-		_, err := k.resolve(server, owner, "")
+		_, err := k.resolve(server, owner)
 		if err == nil || !strings.Contains(err.Error(), "make a key: no entropy") {
 			t.Errorf("%v", err)
 		}
@@ -224,7 +311,7 @@ func TestTheKeyStoreNamesEachFailure(t *testing.T) {
 		if err := os.MkdirAll(filepath.Join(tmp, "x"), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		_, err := k.resolve(server, owner, "")
+		_, err := k.resolve(server, owner)
 		if err == nil || !strings.Contains(err.Error(), "keep the key: open "+tmp) {
 			t.Errorf("%v", err)
 		}
@@ -244,11 +331,56 @@ func TestTheKeyStoreNamesEachFailure(t *testing.T) {
 	})
 }
 
-func TestTheKeyStoreCheckAsksTheVerifierWhenThereIsOne(t *testing.T) {
-	boom := fmt.Errorf("not root's")
+// The seams of the store, each asserted on its own: a verifier that is not
+// there must not be called (a panic is a failure, not a pass).
+func TestTheKeyStoreWithoutAVerifierAcceptsAnything(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("check called a missing verifier: %v", r)
+		}
+	}()
 	if err := (&keyStore{}).check("p"); err != nil {
 		t.Errorf("no verifier: %v", err)
 	}
+}
+
+// A verifier that refuses the file (the directory being fine) stops a read; one
+// that refuses the directory stops a write; a read that fails midway is an
+// error, not an empty key.
+func TestTheKeyStoreVerifiesTheFileTheDirectoryAndTheRead(t *testing.T) {
+	boom := errors.New("not root's")
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	if _, err := k.resolve("https://s", "u"); err != nil {
+		t.Fatal(err)
+	}
+	path := k.path("https://s", "u")
+	k.verify = func(p string) error {
+		if p == path {
+			return boom
+		}
+		return nil
+	}
+	if _, _, err := k.readFile(path); !errors.Is(err, boom) {
+		t.Errorf("an unverified file: %v", err)
+	}
+	k.verify = func(p string) error {
+		if p == k.dir {
+			return boom
+		}
+		return nil
+	}
+	if err := k.write(path, keyFile{Version: 1, Server: "s", Owner: "u"}); !errors.Is(err, boom) {
+		t.Errorf("a write into an unverified directory: %v", err)
+	}
+	k.verify = nil
+	k.open = func(string) (io.ReadCloser, error) { return io.NopCloser(iotest.ErrReader(boom)), nil }
+	if _, _, err := k.readFile(path); !errors.Is(err, boom) {
+		t.Errorf("a read that fails: %v", err)
+	}
+}
+
+func TestTheKeyStoreCheckAsksTheVerifierWhenThereIsOne(t *testing.T) {
+	boom := fmt.Errorf("not root's")
 	var asked string
 	k := &keyStore{verify: func(p string) error { asked = p; return boom }}
 	if err := k.check("p"); err != boom || asked != "p" {

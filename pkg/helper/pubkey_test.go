@@ -89,44 +89,39 @@ func TestTheHelperHoldsTheKeyOfAServerThatAsksForAProof(t *testing.T) {
 	}
 }
 
-// The key the app held before is adopted when the helper holds none, so the
-// server sees the same public key; once the helper holds one, the app's is
-// ignored.
-func TestTheHelperAdoptsTheAppsOldKeyOnce(t *testing.T) {
+// ⛔ A key in the request is never the held key (design 7.6): the helper makes
+// its own, and the one it made is kept whatever a later request carries.
+func TestTheHelperNeverAdoptsAKeyFromTheRequest(t *testing.T) {
 	s, v := approving(t)
-	old, oldPub := connectSpec(t, v.URL)
-	r := s.publicKeyAs(alice, old)
-	if !r.OK || r.PublicKey != oldPub {
-		t.Fatalf("migration: %+v, want %s", r, oldPub)
+	planted, plantedPub := connectSpec(t, v.URL)
+	r := s.publicKeyAs(alice, planted)
+	if !r.OK || r.PublicKey == "" || r.PublicKey == plantedPub {
+		t.Fatalf("the request's key became the held one: %+v", r)
 	}
+	made := r.PublicKey
 	other, _ := connectSpec(t, v.URL)
-	if r := s.publicKeyAs(alice, other); r.PublicKey != oldPub {
+	if r := s.publicKeyAs(alice, other); r.PublicKey != made {
 		t.Errorf("a later key replaced the held one: %+v", r)
 	}
-	if r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL}); r.PublicKey != oldPub {
+	if r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL}); r.PublicKey != made {
 		t.Errorf("no key: %+v", r)
+	}
+	// A key planted after a revoke is not adopted either.
+	if _, err := s.keys.forget(v.URL, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.publicKeyAs(alice, planted); !r.OK || r.PublicKey == plantedPub || r.PublicKey == made {
+		t.Errorf("after a revoke: %+v", r)
 	}
 }
 
-func TestTheHelperRefusesABadKeyToAdopt(t *testing.T) {
+// A request key, even a malformed one, is ignored for a proof-asking server.
+func TestTheHelperIgnoresAMalformedRequestKey(t *testing.T) {
 	s, v := approving(t)
 	for _, bad := range []string{"not base64", wgkey.Pair{}.Private.String()} {
-		if r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL, PrivateKey: bad}); r.OK || r.Error == "" {
-			t.Errorf("%q adopted: %+v", bad, r)
+		if r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL, PrivateKey: bad}); !r.OK || r.PublicKey == "" {
+			t.Errorf("%q: %+v", bad, r)
 		}
-	}
-	if _, err := os.Stat(s.keys.dir); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a refused key left something behind: %v", err)
-	}
-	// A key that is already held would ignore the bad one, but the request is
-	// still malformed and is refused as such.
-	good := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL})
-	if !good.OK {
-		t.Fatalf("%+v", good)
-	}
-	r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL, PrivateKey: "not base64"})
-	if r.OK || r.PublicKey != "" || !strings.HasPrefix(r.Error, "private key: ") {
-		t.Errorf("a bad key beside a held one: %+v", r)
 	}
 }
 
@@ -255,16 +250,26 @@ func TestConnectEnrollsWithTheHeldKey(t *testing.T) {
 	})
 }
 
-// A connection that brings its old key to a server that asks for a proof, with
-// none held, is the migration: the held key is that key.
-func TestConnectAdoptsTheAppsKeyWhenNoneIsHeld(t *testing.T) {
+// A connection that brings a key to a server that asks for a proof, with none
+// held, does not make it the held key: the helper makes its own. The same holds
+// when the app believes no proof is needed and the helper holds a key (the two
+// disagree): the held key is enrolled, the request's is ignored.
+func TestConnectNeverAdoptsTheAppsKey(t *testing.T) {
 	s, v := approving(t)
 	spec, pub := connectSpec(t, v.URL)
 	if r := s.connectAs(alice, spec); !r.OK {
 		t.Fatal(r.Error)
 	}
-	if got := publicOf(t, held(t, s, v.URL, alice.ID).PrivateKey); got != pub {
-		t.Errorf("held %s, want %s", got, pub)
+	got := publicOf(t, held(t, s, v.URL, alice.ID).PrivateKey)
+	if got == pub {
+		t.Fatal("the request's key became the held one")
+	}
+	other, otherPub := connectSpec(t, v.URL)
+	if r := s.connectAs(alice, other); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if again := publicOf(t, held(t, s, v.URL, alice.ID).PrivateKey); again != got || again == otherPub {
+		t.Errorf("held %s after a disagreeing request, want %s", again, got)
 	}
 }
 
@@ -313,7 +318,7 @@ func TestRevokeForgetsTheHeldKeys(t *testing.T) {
 			server string
 			p      Peer
 		}{{v.URL, alice}, {v.URL, bob}, {other.URL, alice}} {
-			if _, err := s.keys.resolve(k.server, k.p.ID, ""); err != nil {
+			if _, err := s.keys.resolve(k.server, k.p.ID); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -355,7 +360,7 @@ func TestTheAppAsksForThePublicKeyOverTheSocket(t *testing.T) {
 		return asking(protocol.DeviceApprovalRequired, protocol.DeviceProofAlg), nil
 	})
 	pub, err := c.PublicKey(v.URL, pair.Private.String())
-	if err != nil || pub != pair.Public.String() {
+	if err != nil || pub == "" || pub == pair.Public.String() { // the sent key is ignored
 		t.Fatalf("public key: %q %v", pub, err)
 	}
 	if again, err := c.PublicKey(v.URL, ""); err != nil || again != pub {
@@ -366,9 +371,16 @@ func TestTheAppAsksForThePublicKeyOverTheSocket(t *testing.T) {
 func TestThePublicKeyOfNothingIsRefused(t *testing.T) {
 	s, _ := approving(t)
 	for name, spec := range map[string]*hproto.ConnectSpec{"nil": nil, "empty": {}} {
-		if r := s.publicKeyAs(alice, spec); r.OK || r.Error != "missing server" || r.ErrorCode != "" {
-			t.Errorf("%s: %+v", name, r)
-		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: panic %v", name, p)
+				}
+			}()
+			if r := s.publicKeyAs(alice, spec); r.OK || r.Error != "missing server" || r.ErrorCode != "" {
+				t.Errorf("%s: %+v", name, r)
+			}
+		}()
 	}
 }
 

@@ -55,9 +55,9 @@ const (
 	// the key first if there is none (design 7.6). It is only for a server whose
 	// discovery asks for a device proof: the private key of such a server is
 	// made and kept by the helper, in root-only storage, and never leaves it. A
-	// ConnectSpec.PrivateKey in the request is the key the app held before (the
-	// migration): the helper adopts it when it holds none, so the server keeps
-	// seeing the same public key, and ignores it otherwise.
+	// ConnectSpec.PrivateKey in the request is ignored, never adopted: the
+	// helper makes the key itself, so a key an attacker chose cannot be planted.
+	// The app then erases its old key and registers the new public key.
 	ActionPublicKey = "public_key"
 )
 
@@ -112,8 +112,8 @@ type ConnectSpec struct {
 	Provider string `json:"provider,omitempty"`
 	Bearer   string `json:"bearer,omitempty"`
 	// PrivateKey is the device WireGuard private key (base64), for
-	// ActionConnect and, as the migration, ActionPublicKey. It is empty for a
-	// server whose key the helper holds (ActionPublicKey): the helper never
+	// ActionConnect; for a server whose key the helper holds, ActionPublicKey and
+	// ActionConnect ignore it. It is empty for such a server (ActionPublicKey): the helper never
 	// returns a private key, and the app of such a server has none to send.
 	PrivateKey string `json:"private_key,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
