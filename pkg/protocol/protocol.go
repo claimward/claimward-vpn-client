@@ -54,6 +54,84 @@ const (
 	ErrUnknownProvider = "unknown_provider"
 )
 
+// Device approval (docs/design/device-approval.md in claimward-vpn-server).
+//
+// A server that requires approved machines asks, on POST PathEnroll, for a
+// proof of possession of the machine key: a compact JWS in HeaderDeviceProof.
+// The server's nonce travels in HeaderDeviceNonce, both ways.
+const (
+	HeaderDeviceProof = "Claimward-Device-Proof"
+	HeaderDeviceNonce = "Claimward-Device-Nonce"
+
+	// DeviceProofType is the JOSE "typ" of a device proof. It is never "JWT",
+	// so a proof cannot be mistaken for an identity token.
+	DeviceProofType = "claimward-device-proof+jwt"
+	// DeviceProofAlg is the only signature algorithm of a device proof.
+	DeviceProofAlg = "ES256"
+	// DeviceProofMaxBytes bounds a proof header, checked before any parsing.
+	DeviceProofMaxBytes = 2048
+)
+
+// Device protection classes, the "prot" claim of a proof.
+const (
+	ProtectionSecureEnclave = "secure-enclave"
+	ProtectionTPM           = "tpm"
+	ProtectionSoftware      = "software"
+)
+
+// Error codes of ErrorResponse.Error concerning device approval. A client
+// branches on the code BEFORE the status: ErrUseDeviceNonce is a 401 that is
+// not an expired token.
+const (
+	ErrUseDeviceNonce        = "use_device_nonce"        // 401: retry once with HeaderDeviceNonce
+	ErrDeviceProofRequired   = "device_proof_required"   // 403: the server wants a proof, none sent
+	ErrInvalidDeviceProof    = "invalid_device_proof"    // 403
+	ErrDeviceNotApproved     = "device_not_approved"     // 403: show the fingerprint, retry with back-off
+	ErrDeviceRevoked         = "device_revoked"          // 403: no retry
+	ErrDeviceNotForIdentity  = "device_not_for_identity" // 403
+	ErrDeviceProtMismatch    = "device_protection_mismatch"
+	ErrTooManyPending        = "too_many_pending"        // 429: back-off
+	ErrTooManyDevices        = "too_many_devices"        // 429: not transient, no back-off
+	ErrDeviceListUnavailable = "device_list_unavailable" // 503: retry, fail over
+)
+
+// Device approval modes of DeviceApproval.Mode as advertised in discovery.
+const (
+	DeviceApprovalRequired = "required"
+	// DeviceApprovalReport is the roll-out mode (design 8.1): proofs are
+	// verified and pending requests recorded, nobody is refused. A client
+	// sends its proof in this mode too, or the roll-out collects nothing.
+	DeviceApprovalReport = "report"
+)
+
+// DeviceApproval is the optional discovery member "device_approval". It is
+// advisory: it tells a client to create its machine key and to send the proof;
+// enforcement is the server's. A client sends the proof only to a server whose
+// discovery carries this member.
+type DeviceApproval struct {
+	// Mode is DeviceApprovalRequired or DeviceApprovalReport. A client
+	// treats any other value as "not asked".
+	Mode string `json:"mode"`
+	// Alg lists the proof algorithms accepted: DeviceProofAlg.
+	Alg []string `json:"alg"`
+}
+
+// AsksForProof reports whether a client must create its machine key and send
+// a device proof to this server: the member is present, its mode is
+// DeviceApprovalRequired or DeviceApprovalReport and DeviceProofAlg is among the accepted algorithms.
+// Safe on a nil receiver.
+func (d *DeviceApproval) AsksForProof() bool {
+	if d == nil || (d.Mode != DeviceApprovalRequired && d.Mode != DeviceApprovalReport) {
+		return false
+	}
+	for _, a := range d.Alg {
+		if a == DeviceProofAlg {
+			return true
+		}
+	}
+	return false
+}
+
 // Provider kinds.
 const (
 	KindGitHub  = "github"
@@ -85,6 +163,8 @@ type Configuration struct {
 	Exclusive bool `json:"exclusive"`
 	// Logo is the server's logo, present only when the operator configured one.
 	Logo *Logo `json:"logo,omitempty"`
+	// DeviceApproval is present when the server asks for approved machines.
+	DeviceApproval *DeviceApproval `json:"device_approval,omitempty"`
 }
 
 // PathWellKnownLogo is where the server's SVG logo is served.
