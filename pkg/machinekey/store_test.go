@@ -75,11 +75,11 @@ func TestOpenCreatesThenReloadsTheSameKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fi.Mode().Perm() != 0o600 {
+	if strictModes && fi.Mode().Perm() != 0o600 {
 		t.Fatalf("file mode %o, want 600", fi.Mode().Perm())
 	}
 	di, _ := os.Stat(filepath.Dir(p))
-	if di.Mode().Perm() != 0o700 {
+	if strictModes && di.Mode().Perm() != 0o700 {
 		t.Fatalf("dir mode %o, want 700", di.Mode().Perm())
 	}
 	if err := k1.Close(); err != nil {
@@ -158,6 +158,9 @@ func TestOpenUnavailable(t *testing.T) {
 
 func TestOpenRefusesUnsafeFiles(t *testing.T) {
 	t.Run("group readable", func(t *testing.T) {
+		if !strictModes {
+			t.Skip("no Unix modes here")
+		}
 		p := keyPath(t)
 		b := &fakeBackend{}
 		k, err := openBlobStore(p, b)
@@ -231,6 +234,19 @@ func TestMapSEErrorUnsupportedIsUnavailable(t *testing.T) {
 	k, err = seResult(nil, "create", other)
 	if errors.Is(err, ErrUnavailable) || !errors.Is(err, other) || k != nil {
 		t.Fatalf("a timeout became %v, %v", k, err)
+	}
+	// A Mac with no Secure Enclave answers creation with an *Error status;
+	// a timeout is not that, and a load error never is.
+	refused := &keychain.Error{Op: "set", Status: -4}
+	if _, err = seResult(nil, "create", refused); !errors.Is(err, ErrUnavailable) || !errors.Is(err, refused) {
+		t.Fatalf("a refused creation became %v", err)
+	}
+	timeout := &keychain.Error{Op: "secureenclave-create-timeout"}
+	if _, err = seResult(nil, "create", timeout); errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a creation timeout became %v", err)
+	}
+	if _, err = seResult(nil, "load", refused); errors.Is(err, ErrUnavailable) {
+		t.Fatalf("a load error became %v", err)
 	}
 	k, err = seResult(&keychain.SecureEnclaveKey{}, "load", nil)
 	if err != nil || k == nil {
@@ -316,5 +332,184 @@ func TestOpenReportsAnUnreadablePath(t *testing.T) {
 	b := &fakeBackend{}
 	if _, err := openBlobStore(filepath.Join(parent, "k"), b); err == nil || b.newCalls != 0 {
 		t.Fatalf("err=%v new=%d", err, b.newCalls)
+	}
+}
+
+func TestOpenRefusesAnUnsafeDirectory(t *testing.T) {
+	if !strictModes {
+		t.Skip("no Unix modes here")
+	}
+	t.Run("writable by others", func(t *testing.T) {
+		p := keyPath(t)
+		b := &fakeBackend{}
+		k, err := openBlobStore(p, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.Close()
+		if err := os.Chmod(filepath.Dir(p), 0o777); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openBlobStore(p, b); err == nil || b.loadCalls != 0 || b.newCalls != 1 {
+			t.Fatalf("err=%v load=%d new=%d", err, b.loadCalls, b.newCalls)
+		}
+	})
+	t.Run("an existing loose directory is not adopted", func(t *testing.T) {
+		p := keyPath(t)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Dir(p), 0o775); err != nil {
+			t.Fatal(err)
+		}
+		made := &fakeBackend{}
+		var key *fakeKey
+		made.onNew = func(k *fakeKey) { key = k }
+		_, err := openBlobStore(p, made)
+		if err == nil {
+			t.Fatal("a key was stored in a directory writable by others")
+		}
+		if _, serr := os.Lstat(p); serr == nil {
+			t.Fatal("the key file was written")
+		}
+		_ = key
+	})
+	t.Run("a symlink is not a directory", func(t *testing.T) {
+		root := t.TempDir()
+		real := filepath.Join(root, "real")
+		if err := os.Mkdir(real, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(root, "link")
+		if err := os.Symlink(real, link); err != nil {
+			t.Skip("no symlinks:", err)
+		}
+		b := &fakeBackend{}
+		if _, err := openBlobStore(filepath.Join(link, "k"), b); err == nil || b.newCalls != 0 {
+			t.Fatalf("err=%v new=%d", err, b.newCalls)
+		}
+	})
+	t.Run("a file in place of the directory", func(t *testing.T) {
+		root := t.TempDir()
+		f := filepath.Join(root, "f")
+		if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkDir(f); err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestOpenRefusesFilesOfAnotherUser(t *testing.T) {
+	if !strictModes {
+		t.Skip("no Unix owners here")
+	}
+	p := keyPath(t)
+	b := &fakeBackend{}
+	k, err := openBlobStore(p, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Close()
+	old := callerUID
+	callerUID = func() int { return old() + 1 }
+	defer func() { callerUID = old }()
+	if _, err := openBlobStore(p, b); err == nil || !strings.Contains(err.Error(), "another user") || b.loadCalls != 0 {
+		t.Fatalf("err=%v load=%d", err, b.loadCalls)
+	}
+	// The file alone: the directory check passes when the directory is ours.
+	callerUID = old
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	callerUID = func() int {
+		calls++
+		if calls == 1 { // checkDir
+			return old()
+		}
+		return old() + 1
+	}
+	if _, err := readBlob(p); err == nil || !strings.Contains(err.Error(), p+" belongs to another user") {
+		t.Fatalf("file owner: %v", err)
+	}
+}
+
+func TestReadBlobRefusesAFileSwappedAfterTheCheck(t *testing.T) {
+	p := keyPath(t)
+	b := &fakeBackend{}
+	k, err := openBlobStore(p, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Close()
+	other := filepath.Join(filepath.Dir(p), "other")
+	if err := os.WriteFile(other, bytes.Repeat([]byte{9}, 50), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	afterLstat = func() {
+		os.Remove(p)
+		os.Rename(other, p)
+	}
+	defer func() { afterLstat = func() {} }()
+	if _, err := readBlob(p); err == nil || !strings.Contains(err.Error(), "changed while") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReadBlobMissingFileIsNotExist(t *testing.T) {
+	p := keyPath(t)
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readBlob(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want not-exist", err)
+	}
+}
+
+func TestReadBlobFileRemovedAfterTheCheck(t *testing.T) {
+	p := keyPath(t)
+	k, err := openBlobStore(p, &fakeBackend{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	k.Close()
+	afterLstat = func() { os.Remove(p) }
+	defer func() { afterLstat = func() {} }()
+	if _, err := readBlob(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want not-exist", err)
+	}
+}
+
+func TestWriteBlobChecksTheDirectoryItWrites(t *testing.T) {
+	if !strictModes {
+		t.Skip("no Unix modes here")
+	}
+	dir := filepath.Join(t.TempDir(), "d")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "machine.key")
+	if err := writeBlob(p, []byte("x")); err == nil || !strings.Contains(err.Error(), "writable by others") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Lstat(p); err == nil {
+		t.Fatal("a blob was written into an unsafe directory")
+	}
+}
+
+func TestOpenKeepsTheLoadFailureCause(t *testing.T) {
+	p := keyPath(t)
+	b := &fakeBackend{}
+	k, _ := openBlobStore(p, b)
+	k.Close()
+	cause := errors.New("secureenclave-load-timeout")
+	b.loadErr = cause
+	if _, err := openBlobStore(p, b); !errors.Is(err, ErrBlobUnusable) || !errors.Is(err, cause) {
+		t.Fatalf("err = %v", err)
 	}
 }

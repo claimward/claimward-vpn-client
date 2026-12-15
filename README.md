@@ -302,6 +302,12 @@ If that file exists but the Secure Enclave refuses it or does not answer, `Open`
 returns `ErrBlobUnusable` and never makes a new key: a new key is a new machine
 identity that an administrator would have to approve again, and a timeout is not a
 verdict on the old one. A Mac without a Secure Enclave gets `ErrUnavailable`.
+The key directory must be a real directory owned by the helper's user and closed to
+group and others, and the file must be owned by it too: whoever can write there could
+plant a key blob or delete the real one (which would silently become a new identity), so
+`Open` refuses it. The file is opened once and checked against what was inspected. A
+crash between creating the key and flushing the file can orphan the key; the next start
+then makes a new one, which an administrator approves again.
 The unit tests use a fake enclave; the real one is not exercised in CI.
 
 ## Tenants

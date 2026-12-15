@@ -3,6 +3,7 @@ package machinekey
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -65,7 +66,7 @@ func openBlobStore(path string, b hwBackend) (Key, error) {
 			if errors.Is(err, ErrUnavailable) {
 				return nil, err
 			}
-			return nil, fmt.Errorf("%w: %v", ErrBlobUnusable, err)
+			return nil, fmt.Errorf("%w: %w", ErrBlobUnusable, err)
 		}
 		return &blobStore{k: k, class: b.Class()}, nil
 	case errors.Is(err, fs.ErrNotExist):
@@ -83,10 +84,41 @@ func openBlobStore(path string, b hwBackend) (Key, error) {
 	}
 }
 
-// readBlob reads the key file, refusing anything but a regular file that only
-// its owner can touch (a key file readable by others means the directory or the
-// file was tampered with, and the blob names a key the caller could use).
+// callerUID is a seam: the user the key files must belong to.
+var callerUID = os.Geteuid
+
+// afterLstat is a seam: a test swaps the file between the check and the read.
+var afterLstat = func() {}
+
+// checkDir refuses a key directory that is not the caller's own, real
+// directory closed to group and others: whoever can write it can plant a key
+// blob (a signing capability on this machine) or delete the real one, which
+// silently becomes a new identity. A missing directory returns its fs error.
+func checkDir(dir string) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("machinekey: %s is not a directory", dir)
+	}
+	if strictModes && fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("machinekey: %s is writable by others (mode %o), refusing it", dir, fi.Mode().Perm())
+	}
+	if !ownedBy(fi, callerUID()) {
+		return fmt.Errorf("machinekey: %s belongs to another user, refusing it", dir)
+	}
+	return nil
+}
+
+// readBlob reads the key file, refusing anything but a regular file, owned by
+// the caller, that only its owner can touch, in a directory checkDir accepts.
+// The file is opened once and the open file is compared with what was checked,
+// so a swap in between is refused.
 func readBlob(path string) ([]byte, error) {
+	if err := checkDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
 	fi, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
@@ -94,13 +126,26 @@ func readBlob(path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("machinekey: %s is not a regular file", path)
 	}
-	if fi.Mode().Perm()&0o077 != 0 {
+	if strictModes && fi.Mode().Perm()&0o077 != 0 {
 		return nil, fmt.Errorf("machinekey: %s is accessible by others (mode %o), refusing it", path, fi.Mode().Perm())
+	}
+	if !ownedBy(fi, callerUID()) {
+		return nil, fmt.Errorf("machinekey: %s belongs to another user, refusing it", path)
 	}
 	if fi.Size() == 0 || fi.Size() > maxBlobFile {
 		return nil, fmt.Errorf("%w: %s has %d bytes", ErrBlobUnusable, path, fi.Size())
 	}
-	return os.ReadFile(path)
+	afterLstat()
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi2, err := f.Stat()
+	if err != nil || !os.SameFile(fi, fi2) {
+		return nil, fmt.Errorf("machinekey: %s changed while it was being read, refusing it", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxBlobFile))
 }
 
 // syncFile is a seam: a test makes the flush fail.
@@ -111,6 +156,9 @@ var syncFile = (*os.File).Sync
 func writeBlob(path string, blob []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	if err := checkDir(dir); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, ".machine-key-*")

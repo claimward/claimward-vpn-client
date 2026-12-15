@@ -9,9 +9,10 @@ import (
 )
 
 // DefaultPath is where the root helper keeps the Secure Enclave key's opaque
-// representation. The blob is not a secret (it only works on this machine's
-// Secure Enclave), but a replaced file would be a different machine identity,
-// so the directory is root-only.
+// representation. The blob is not a secret, but whoever holds it can ask the
+// enclave to sign (the key needs no user presence), and a replaced or deleted
+// file is a different machine identity: the directory must be the helper's own
+// and closed to others (checkDir refuses it otherwise).
 const DefaultPath = "/var/db/claimward/machine-key.blob"
 
 // seBackend is the real Secure Enclave, through github.com/go-macos/keychain.
@@ -37,10 +38,20 @@ func seResult(k *keychain.SecureEnclaveKey, op string, err error) (hwKey, error)
 	if err == nil {
 		return k, nil
 	}
-	if errors.Is(err, keychain.ErrUnsupported) {
-		return nil, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	if errors.Is(err, keychain.ErrUnsupported) || (op == "create" && seRefused(err)) {
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return nil, fmt.Errorf("secure enclave %s: %w", op, err)
+}
+
+// seRefused reports whether err is the Security framework refusing to create a
+// key, which is how a Mac with no Secure Enclave (Intel without a T2 chip)
+// answers, as opposed to a call that did not return in time: a timeout says
+// nothing about the hardware and stays an ordinary error. Only creation is
+// mapped; a blob that was stored once proves the enclave existed.
+func seRefused(err error) bool {
+	var ke *keychain.Error
+	return errors.As(err, &ke) && ke.Op != "secureenclave-create-timeout"
 }
 
 // Open returns the machine key kept at path (DefaultPath in production),
