@@ -50,6 +50,15 @@ const (
 	ActionRevoke = "revoke"
 	// ActionApproved lists the servers the helper trusts, as Response.Approved.
 	ActionApproved = "approved"
+	// ActionPublicKey answers the PUBLIC half of the WireGuard key the helper
+	// holds for the server ConnectSpec.ServerURL names and the caller, making
+	// the key first if there is none (design 7.6). It is only for a server whose
+	// discovery asks for a device proof: the private key of such a server is
+	// made and kept by the helper, in root-only storage, and never leaves it. A
+	// ConnectSpec.PrivateKey in the request is ignored, never adopted: the
+	// helper makes the key itself, so a key an attacker chose cannot be planted.
+	// The app then erases its old key and registers the new public key.
+	ActionPublicKey = "public_key"
 )
 
 // Error codes a Response can carry beside its Error text.
@@ -82,6 +91,10 @@ const (
 	// available), so nothing is connected, disconnected or listed for it. Since
 	// v0.12.2 the helper fails closed here instead of pooling such callers.
 	ErrCallerUnidentified = "caller_not_identified"
+	// ErrKeyNotHeld: ActionPublicKey for a server that does not ask for a device
+	// proof. Its WireGuard key stays the app's, and the app keeps using
+	// ConnectSpec.PrivateKey.
+	ErrKeyNotHeld = "wg_key_not_held"
 )
 
 // Request is sent by the app to the helper.
@@ -96,9 +109,13 @@ type ConnectSpec struct {
 	ServerURL string `json:"server_url"`
 	// Provider is the id of the identity provider that issued Bearer; the
 	// helper sends it to the server in Claimward-Provider.
-	Provider   string `json:"provider,omitempty"`
-	Bearer     string `json:"bearer,omitempty"`
-	PrivateKey string `json:"private_key,omitempty"` // device WireGuard private key (base64); ActionConnect only
+	Provider string `json:"provider,omitempty"`
+	Bearer   string `json:"bearer,omitempty"`
+	// PrivateKey is the device WireGuard private key (base64), for
+	// ActionConnect; for a server whose key the helper holds, ActionPublicKey and
+	// ActionConnect ignore it. It is empty for such a server (ActionPublicKey): the helper never
+	// returns a private key, and the app of such a server has none to send.
+	PrivateKey string `json:"private_key,omitempty"`
 	DeviceName string `json:"device_name,omitempty"`
 	// Tenant is the one chosen for this session; empty lets the server use
 	// the person's only one.
@@ -175,6 +192,9 @@ type Response struct {
 	// Approved are the servers the helper trusts (ActionApproved, and the
 	// answer to ActionApprove and ActionRevoke).
 	Approved []Approved `json:"approved,omitempty"`
+	// PublicKey is the WireGuard public key (base64) the helper holds, the
+	// answer to ActionPublicKey. There is no private counterpart in Response.
+	PublicKey string `json:"public_key,omitempty"`
 	// LastErrors is, per server, why the helper last failed to keep its
 	// tunnel: a renewal the server refused, a re-enrollment that failed.
 	// Cleared by a successful connect to that server.
