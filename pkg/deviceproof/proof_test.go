@@ -437,7 +437,7 @@ func FuzzParse(f *testing.F) {
 		if _, err := ParsePoint(p.Point); err != nil {
 			t.Fatalf("accepted a bad point: %v", err)
 		}
-		if p.Claims.complete() != nil {
+		if p.Claims.complete(false) != nil {
 			t.Fatal("accepted incomplete claims")
 		}
 		if len(s) > protocol.DeviceProofMaxBytes {

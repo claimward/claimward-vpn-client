@@ -312,6 +312,20 @@ file and its directory entry are flushed before `Open` returns, and a helper tha
 a race on the first start uses the winner's key.
 The unit tests use a fake enclave; the real one is not exercised in CI.
 
+`client.Client.Device` (a `client.DeviceKey`, which `machinekey.Key` satisfies) makes
+`Enroll` carry the proof. A client that holds no nonce yet sends a bootstrap proof
+(`deviceproof.BuildBootstrap`: no `nonce` claim, signed like any other) on that first
+request only; the server answers `401 use_device_nonce` with a fresh
+`Claimward-Device-Nonce`, and `Enroll` sends the request exactly once more with a proof
+over that nonce. A second `401`, or a `401` without a usable nonce, is returned as the
+`*client.ServerError` it is: there is no placeholder nonce and no loop. The latest nonce
+the server sent is kept for the next call. `ParseBootstrap` is the server's counterpart;
+a proof it accepts with an empty nonce must never be admitted as an enrollment.
+`client.Backoff(err)` says whether a refusal is worth retrying and after how long
+(`device_not_approved` 30 s, `too_many_pending` 1 min, `device_list_unavailable` 10 s;
+a `Retry-After` in seconds wins, capped at one hour). `too_many_devices`,
+`device_revoked`, `device_not_for_identity` and `device_protection_mismatch` are final.
+
 ## Tenants
 
 A person may belong to several tenants and chooses one per session.

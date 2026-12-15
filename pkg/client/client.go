@@ -7,12 +7,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/claimward/claimward-vpn-client/pkg/deviceproof"
 	"github.com/claimward/claimward-vpn-client/pkg/protocol"
 	"github.com/claimward/claimward-vpn-client/pkg/wgkey"
 	"github.com/claimward/claimward-vpn-client/pkg/wgtun"
@@ -27,6 +31,20 @@ type Client struct {
 	// travels in protocol.HeaderProvider on every authenticated request. A
 	// server that lists several providers refuses a request without it.
 	Provider string
+	// Device, when set, is the machine key: Enroll then carries a proof of
+	// possession of it (protocol.HeaderDeviceProof). Nil sends no proof, which
+	// a server that does not enforce device approval accepts.
+	Device DeviceKey
+
+	mu    sync.Mutex
+	nonce string // the last HeaderDeviceNonce the server sent
+}
+
+// DeviceKey is the machine key as the client needs it: it signs proofs and
+// declares its protection class. pkg/machinekey.Key satisfies it.
+type DeviceKey interface {
+	deviceproof.Signer
+	Protection() string
 }
 
 // WithProvider returns c naming provider (a protocol.Provider.ID) on its
@@ -49,10 +67,99 @@ func New(baseURL string) *Client {
 func (c *Client) Enroll(ctx context.Context, idToken string, pub wgtypes.Key, dev protocol.DeviceInfo, tenant string) (*protocol.EnrollResponse, error) {
 	req := protocol.EnrollRequest{PublicKey: pub.String(), Device: dev, Tenant: tenant}
 	var resp protocol.EnrollResponse
-	if err := c.do(ctx, http.MethodPost, protocol.PathEnroll, idToken, req, &resp); err != nil {
+	if c.Device == nil {
+		if err := c.do(ctx, http.MethodPost, protocol.PathEnroll, idToken, req, &resp); err != nil {
+			return nil, err
+		}
+		return &resp, nil
+	}
+	if err := c.enrollWithProof(ctx, idToken, pub, req, &resp); err != nil {
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// enrollWithProof sends the enrollment with a device proof. A client that
+// holds no nonce yet sends a bootstrap proof (no "nonce" claim); the server
+// answers 401 use_device_nonce with a fresh HeaderDeviceNonce, and the request
+// is sent ONCE more with a proof over that nonce. A second refusal, or a 401
+// without a usable nonce, is returned as it is: there is no placeholder nonce
+// and no loop.
+func (c *Client) enrollWithProof(ctx context.Context, idToken string, pub wgtypes.Key, req protocol.EnrollRequest, out *protocol.EnrollResponse) error {
+	htu, err := deviceproof.NormalizeHTU(c.BaseURL + protocol.PathEnroll)
+	if err != nil {
+		return err
+	}
+	send := func(nonce string) (http.Header, error) {
+		claims := deviceproof.Claims{
+			HTM:   http.MethodPost,
+			HTU:   htu,
+			IAT:   time.Now().Unix(),
+			Nonce: nonce,
+			WG:    pub.String(),
+			ATH:   deviceproof.Ath(idToken),
+			Prot:  c.Device.Protection(),
+		}
+		var proof string
+		var err error
+		if nonce == "" {
+			proof, err = deviceproof.BuildBootstrap(c.Device, claims)
+		} else {
+			proof, err = deviceproof.Build(c.Device, claims)
+		}
+		if err != nil {
+			return nil, err
+		}
+		h := http.Header{}
+		h.Set(protocol.HeaderDeviceProof, proof)
+		got, err := c.doHeaders(ctx, http.MethodPost, protocol.PathEnroll, idToken, h, req, out)
+		c.remember(got)
+		return got, err
+	}
+	got, err := send(c.cachedNonce())
+	var se *ServerError
+	if !errors.As(err, &se) || se.Status != http.StatusUnauthorized || se.Code != protocol.ErrUseDeviceNonce {
+		return err
+	}
+	fresh := usableNonce(got)
+	if fresh == "" {
+		return err
+	}
+	_, err = send(fresh)
+	return err
+}
+
+// maxNonceBytes bounds a nonce the server sends.
+const maxNonceBytes = 256
+
+// usableNonce returns h's HeaderDeviceNonce if it is a short run of visible
+// ASCII, "" otherwise.
+func usableNonce(h http.Header) string {
+	n := h.Get(protocol.HeaderDeviceNonce)
+	if n == "" || len(n) > maxNonceBytes {
+		return ""
+	}
+	for i := 0; i < len(n); i++ {
+		if n[i] <= ' ' || n[i] >= 0x7f {
+			return ""
+		}
+	}
+	return n
+}
+
+func (c *Client) cachedNonce() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.nonce
+}
+
+// remember keeps the nonce an answer carries for the next request.
+func (c *Client) remember(h http.Header) {
+	if n := usableNonce(h); n != "" {
+		c.mu.Lock()
+		c.nonce = n
+		c.mu.Unlock()
+	}
 }
 
 // Tenants returns the tenants the authenticated user may connect to.
@@ -87,6 +194,9 @@ type ServerError struct {
 	Status  int
 	Code    string
 	Message string
+	// RetryAfter is the answer's Retry-After in seconds, capped at
+	// MaxBackoff; 0 when absent or not a number of seconds.
+	RetryAfter time.Duration
 }
 
 func (e *ServerError) Error() string {
@@ -119,20 +229,30 @@ func TunnelConfig(resp *protocol.EnrollResponse, priv wgtypes.Key) (wgtun.Config
 const maxResponseBytes = 1 << 20
 
 func (c *Client) do(ctx context.Context, method, path, bearer string, body, out any) error {
+	_, err := c.doHeaders(ctx, method, path, bearer, nil, body, out)
+	return err
+}
+
+// doHeaders is do with extra request headers; it returns the response headers
+// (nil when no answer arrived).
+func (c *Client) doHeaders(ctx context.Context, method, path, bearer string, extra http.Header, body, out any) (http.Header, error) {
 	var rdr io.Reader
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rdr = bytes.NewReader(buf)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.BaseURL+path, rdr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range extra {
+		req.Header[k] = v
 	}
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
@@ -142,7 +262,7 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body, out 
 	}
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
@@ -151,23 +271,65 @@ func (c *Client) do(ctx context.Context, method, path, bearer string, body, out 
 		if resp.StatusCode/100 != 2 {
 			data = data[:maxResponseBytes]
 		} else {
-			return fmt.Errorf("response larger than %d bytes", maxResponseBytes)
+			return resp.Header, fmt.Errorf("response larger than %d bytes", maxResponseBytes)
 		}
 	}
 	if resp.StatusCode/100 != 2 {
-		se := &ServerError{Status: resp.StatusCode}
+		se := &ServerError{Status: resp.StatusCode, RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 		var e protocol.ErrorResponse
 		if json.Unmarshal(data, &e) == nil && e.Error != "" {
 			se.Code, se.Message = e.Error, e.Message
 		} else {
 			se.Message = strings.TrimSpace(string(data))
 		}
-		return se
+		return resp.Header, se
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
-			return fmt.Errorf("decode response: %w", err)
+			return resp.Header, fmt.Errorf("decode response: %w", err)
 		}
 	}
-	return nil
+	return resp.Header, nil
+}
+
+// parseRetryAfter reads a Retry-After given in seconds; anything else is 0.
+func parseRetryAfter(v string) time.Duration {
+	secs, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
+	if err != nil {
+		return 0
+	}
+	if secs > uint64(MaxBackoff/time.Second) {
+		return MaxBackoff
+	}
+	return time.Duration(secs) * time.Second
+}
+
+// MaxBackoff caps any wait Backoff advises.
+const MaxBackoff = time.Hour
+
+// Backoff says whether err is an answer worth retrying later and how long to
+// wait: the server's Retry-After when it sent one (at most MaxBackoff), else a
+// default per code. device_not_approved waits for an administrator;
+// too_many_pending and device_list_unavailable are transient. Everything else,
+// too_many_devices and device_revoked included, is final: false.
+func Backoff(err error) (time.Duration, bool) {
+	var se *ServerError
+	if !errors.As(err, &se) {
+		return 0, false
+	}
+	var d time.Duration
+	switch se.Code {
+	case protocol.ErrDeviceNotApproved:
+		d = 30 * time.Second
+	case protocol.ErrTooManyPending:
+		d = time.Minute
+	case protocol.ErrDeviceListUnavailable:
+		d = 10 * time.Second
+	default:
+		return 0, false
+	}
+	if se.RetryAfter > 0 {
+		d = se.RetryAfter
+	}
+	return d, true
 }
