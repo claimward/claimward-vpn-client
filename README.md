@@ -406,7 +406,7 @@ is: `appcore` and the helper both return `*exclusive.Error`, which names the
 blocking server. Sessions are stored per server (canonical URL + provider id),
 and requests carry `Claimward-Provider`.
 
-### Failover groups (v0.13.0)
+### Failover groups (v0.16.0)
 
 A group is an ordered list of at least two mutually independent, equivalent
 servers (a server is in at most one group). Connecting any member (`Connect`,
@@ -451,7 +451,7 @@ answers; when it stops answering, the client enrolls on the next.
 - The switch is `appcore`'s, not the helper's: `appcore` holds the sessions
   and bearers, the helper stays unaware of groups. `Status.Groups` and
   `ServerStatus.Group/Standby` (and `appvm.ServerRow`) show the active member.
-- The file stays version 2; a client older than v0.13.0 ignores `groups` and
+- The file stays version 2; a client older than v0.16.0 ignores `groups` and
   drops it when it rewrites the file.
 
 The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `keys` (the directory of held WireGuard keys), `group` (default
