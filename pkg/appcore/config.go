@@ -37,6 +37,9 @@ type ServerEntry struct {
 type Config struct {
 	// Servers are the servers the person added, in the order they added them.
 	Servers []ServerEntry `json:"servers"`
+	// Groups are the failover groups (see Group). Absent in a file written
+	// before they existed, which is why the file's version did not change.
+	Groups []Group `json:"groups,omitempty"`
 	// SocketPath is the helper's socket (empty = default).
 	SocketPath string `json:"socket_path,omitempty"`
 }
@@ -142,7 +145,7 @@ func (c *Config) Validate() error {
 			return errors.New("server " + canon + ": invalid provider id")
 		}
 	}
-	return nil
+	return c.validateGroups()
 }
 
 func configPath() (string, error) {

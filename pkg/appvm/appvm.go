@@ -96,6 +96,11 @@ type ServerRow struct {
 	LoggedIn  bool   `json:"logged_in"`
 	Connected bool   `json:"connected"`
 	Selected  bool   `json:"selected"`
+	// Group is the failover group the server belongs to ("" = none); Standby
+	// says the group is connected through another of its members, so this row
+	// is the spare, not the active one.
+	Group   string `json:"group,omitempty"`
+	Standby bool   `json:"standby,omitempty"`
 	// Tunnel is the row's live tunnel, nil while it is not connected.
 	Tunnel *TunnelInfo `json:"tunnel"`
 }
@@ -448,10 +453,45 @@ func (m *Model) Apply(st appcore.Status) {
 	m.publish()
 }
 
+// groupView is the selected server as the person should see it. A member of a
+// failover group is shown through the group: when another member carries the
+// tunnel, the selected one is shown connected with that tunnel's facts, and
+// searching says no member is connected yet while the group keeps looking.
+// A server outside any group is returned unchanged.
+func groupView(g appcore.Status, cur appcore.ServerStatus) (eff appcore.ServerStatus, active appcore.ServerStatus, searching bool) {
+	eff = cur
+	if cur.Group == "" {
+		return eff, cur, false
+	}
+	for _, gs := range g.Groups {
+		if gs.Name != cur.Group {
+			continue
+		}
+		switch gs.State {
+		case "searching":
+			return eff, cur, true
+		case "connected":
+			for _, r := range g.Servers {
+				if r.URL == gs.Active && r.Connected {
+					eff.Connected, eff.AssignedIP, eff.Interface = true, r.AssignedIP, r.Interface
+					return eff, r, false
+				}
+			}
+			// The group holds a run, but the active member's row is not yet
+			// marked connected (the two come from one status, but a failover is
+			// between them): Connect would be a no-op (the group is running), so
+			// the group is shown as still searching, which offers Disconnect.
+			return eff, cur, true
+		}
+	}
+	return eff, cur, false
+}
+
 // canLocked says which commands may run. The caller holds m.mu.
 func (m *Model) canLocked() Can {
 	st := m.st
 	cur, have := m.curLocked()
+	cur, _, searching := groupView(st, cur)
 	idle := m.busy == ""
 	settings := m.settingsOpen
 	return Can{
@@ -462,8 +502,8 @@ func (m *Model) canLocked() Can {
 		CancelSignIn:   m.signingIn,
 		OpenSignInPage: cur.DeviceVerificationURI != "",
 		ChooseTenant:   idle && cur.LoggedIn && st.HelperInstalled,
-		Connect:        idle && cur.LoggedIn && st.HelperInstalled && !cur.Connected,
-		Disconnect:     idle && cur.Connected,
+		Connect:        idle && cur.LoggedIn && st.HelperInstalled && !cur.Connected && !searching,
+		Disconnect:     idle && (cur.Connected || searching),
 		SignOut:        idle && cur.LoggedIn,
 		OpenSettings:   idle && !settings,
 		SaveSettings:   idle && settings,
@@ -806,6 +846,7 @@ func (m *Model) optionsLocked() []TenantOption {
 func (m *Model) snapshot() State {
 	g := m.st
 	st, have := m.curLocked()
+	st, active, searching := groupView(g, st)
 	// No server added is the one way the configuration is incomplete now.
 	configured := g.ConfigOK && have
 	problem := g.ConfigError
@@ -824,9 +865,9 @@ func (m *Model) snapshot() State {
 		Servers:       []ServerRow{},
 	}
 	for i, r := range g.Servers {
-		row := ServerRow{URL: r.URL, Name: rowName(r), Exclusive: r.Exclusive, LoggedIn: r.LoggedIn, Connected: r.Connected, Selected: r.URL == st.URL, Tunnel: tunnelInfo(r)}
+		row := ServerRow{URL: r.URL, Name: rowName(r), Exclusive: r.Exclusive, LoggedIn: r.LoggedIn, Connected: r.Connected, Selected: r.URL == st.URL, Group: r.Group, Standby: r.Standby, Tunnel: tunnelInfo(r)}
 		if row.Selected {
-			s.Tunnel = row.Tunnel
+			s.Tunnel = tunnelInfo(active)
 			s.ServerIndex = i
 		}
 		s.Servers = append(s.Servers, row)
@@ -859,9 +900,15 @@ func (m *Model) snapshot() State {
 		if st.AssignedIP != "" {
 			s.TrayText += " (" + st.AssignedIP + ")"
 		}
+		if st.Group != "" {
+			s.TrayText += " [" + st.Group + "]"
+		}
 		if n := connectedCount(g); n > 1 {
 			s.TrayText = fmt.Sprintf("Claimward: connected to %d servers", n)
 		}
+	case searching:
+		s.Headline = "Searching"
+		s.TrayText = "Claimward: searching [" + st.Group + "]"
 	case st.LoggedIn:
 		s.Headline = "Disconnected"
 		s.TrayText = "Claimward: disconnected"
@@ -901,7 +948,7 @@ func (m *Model) snapshot() State {
 	switch {
 	case !st.LoggedIn:
 		s.Actions = ActionsSignedOut
-	case st.Connected:
+	case st.Connected || searching:
 		s.Actions = ActionsConnected
 	default:
 		s.Actions = ActionsDisconnected
