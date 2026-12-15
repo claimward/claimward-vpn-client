@@ -3,11 +3,13 @@ package appcore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -175,5 +177,34 @@ func TestAPlainServerKeepsTheAppsKey(t *testing.T) {
 	pub, changed, err = c.deviceKey(e, sess)
 	if err != nil || changed || sess.WGPrivateKey != old.Private.String() || pub != old.Public.String() {
 		t.Errorf("not held: %q changed %v err %v", pub, changed, err)
+	}
+}
+
+// A key the app cannot make is an error, and nothing is kept.
+func TestTheAppReportsAKeyItCannotMake(t *testing.T) {
+	c, e := coreAt(t, protocol.Configuration{Version: 2, ServerName: "Plain", Providers: oneProvider}, filepath.Join(t.TempDir(), "none.sock"))
+	c.newKey = func() (wgkey.Pair, error) { return wgkey.Pair{}, errors.New("no entropy") }
+	sess := &tokenstore.Session{Bearer: "x"}
+	if pub, changed, err := c.deviceKey(e, sess); err == nil || err.Error() != "no entropy" || pub != "" || changed || sess.WGPrivateKey != "" {
+		t.Errorf("%q %v %v %q", pub, changed, err, sess.WGPrivateKey)
+	}
+}
+
+// session refuses to go on when the device key cannot be had.
+func TestASessionStopsWhenTheHelperCannotGiveTheDeviceKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("AppData", filepath.Join(home, "AppData"))
+	_, sock := startFakeHelper(t, hproto.Response{Error: "device key: held key unreadable"})
+	c, e := coreAt(t, asksForProof(), sock)
+	c.cfg.Servers = []ServerEntry{{URL: e.URL, Provider: provID}}
+	old, _ := wgkey.Generate()
+	if err := tokenstore.Save(tokenstore.Key(e.URL, provID), &tokenstore.Session{Provider: provID, Bearer: "a.b.c", WGPrivateKey: old.Private.String()}); err != nil {
+		t.Fatal(err)
+	}
+	_, sess, bearer, err := c.session(context.Background(), e.URL)
+	if err == nil || !strings.Contains(err.Error(), "the helper's device key") || sess != nil || bearer != "" {
+		t.Errorf("session: %v %v %q", err, sess, bearer)
 	}
 }

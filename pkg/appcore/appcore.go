@@ -79,6 +79,9 @@ type Core struct {
 	// newAuth builds a provider from its parameters (auth.New; replaced by
 	// tests).
 	newAuth func(auth.Config) (auth.Provider, error)
+	// newKey makes a WireGuard key pair (wgkey.Generate when nil; replaced by
+	// tests).
+	newKey func() (wgkey.Pair, error)
 }
 
 // renewDelay brings a fresh bearer at 40% of what the lease has left: before
@@ -605,7 +608,11 @@ func (c *Core) deviceKey(e ServerEntry, sess *tokenstore.Session) (pub string, c
 		}
 	}
 	if sess.WGPrivateKey == "" {
-		pair, kerr := wgkey.Generate()
+		gen := c.newKey
+		if gen == nil {
+			gen = wgkey.Generate
+		}
+		pair, kerr := gen()
 		if kerr != nil {
 			return "", false, kerr
 		}
