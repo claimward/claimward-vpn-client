@@ -456,8 +456,8 @@ func TestRemovingAStandbyMemberTakesItsTunnelDown(t *testing.T) {
 	if err := c.connect(ctx, b.URL); err != nil {
 		t.Fatal(err)
 	}
-	if got := tunnelSet(t, c); !slices.Equal(got, []string{a.URL, b.URL}) {
-		t.Fatalf("setup: tunnels %v", got)
+	if got, want := tunnelSet(t, c), slices.Sorted(slices.Values([]string{a.URL, b.URL})); !slices.Equal(got, want) {
+		t.Fatalf("setup: tunnels %v, want %v", got, want)
 	}
 	if err := c.RemoveServer(ctx, b.URL); err != nil {
 		t.Fatal(err)
