@@ -49,8 +49,9 @@ type Claims struct {
 	HTU string `json:"htu"`
 	// IAT is the creation time, Unix seconds.
 	IAT int64 `json:"iat"`
-	// Nonce is the server nonce, as the server sent it.
-	Nonce string `json:"nonce"`
+	// Nonce is the server nonce, as the server sent it. It is empty only in a
+	// bootstrap proof (BuildBootstrap), which then carries no "nonce" member.
+	Nonce string `json:"nonce,omitempty"`
 	// WG is the WireGuard public key of the enrollment, as in the body.
 	WG string `json:"wg"`
 	// ATH is base64url(SHA-256(bearer token)); see Ath.
@@ -93,7 +94,24 @@ func ValidProtection(p string) bool {
 // signature before returning, so a faulty key backend cannot emit a proof the
 // server would only reject.
 func Build(s Signer, c Claims) (string, error) {
-	if err := c.complete(); err != nil {
+	return buildProof(s, c, false)
+}
+
+// BuildBootstrap is Build for the one request that has no server nonce yet
+// (design 6.3): c.Nonce must be empty and the proof carries no "nonce" member.
+// The server answers it 401 use_device_nonce with a fresh nonce, and the caller
+// retries ONCE with Build. It is never a placeholder nonce: a caller that holds
+// a nonce must use Build, and a second 401 must not be answered with another
+// bootstrap proof.
+func BuildBootstrap(s Signer, c Claims) (string, error) {
+	if c.Nonce != "" {
+		return "", errors.New("deviceproof: a bootstrap proof carries no nonce")
+	}
+	return buildProof(s, c, true)
+}
+
+func buildProof(s Signer, c Claims, bootstrap bool) (string, error) {
+	if err := c.complete(bootstrap); err != nil {
 		return "", err
 	}
 	point, err := s.Public()
@@ -129,15 +147,17 @@ func Build(s Signer, c Claims) (string, error) {
 	if len(out) > protocol.DeviceProofMaxBytes {
 		return "", errors.New("deviceproof: proof larger than the limit")
 	}
-	if _, err := Parse(out); err != nil {
+	if _, err := parse(out, bootstrap); err != nil {
 		return "", fmt.Errorf("deviceproof: the key's signature does not verify: %w", err)
 	}
 	return out, nil
 }
 
-func (c Claims) complete() error {
+// complete reports a missing claim. A bootstrap proof is the only one allowed
+// to lack the nonce.
+func (c Claims) complete(bootstrap bool) error {
 	switch {
-	case c.HTM == "", c.HTU == "", c.Nonce == "", c.WG == "", c.ATH == "", c.IAT <= 0:
+	case c.HTM == "", c.HTU == "", c.Nonce == "" && !bootstrap, c.WG == "", c.ATH == "", c.IAT <= 0:
 		return errors.New("deviceproof: claims incomplete")
 	case !ValidProtection(c.Prot):
 		return errors.New("deviceproof: unknown protection class")
@@ -165,6 +185,18 @@ func (p *Proof) Fingerprint() [32]byte {
 // possession, not approval, so the caller must look the fingerprint up in its
 // list, and Check the claims against the request.
 func Parse(compact string) (*Proof, error) {
+	return parse(compact, false)
+}
+
+// ParseBootstrap is Parse for a proof that may carry no nonce (see
+// BuildBootstrap): a server uses it to recognise the first request of a client
+// and answer 401 use_device_nonce. The caller must test Claims.Nonce == "" and
+// never admit such a proof as an enrollment.
+func ParseBootstrap(compact string) (*Proof, error) {
+	return parse(compact, true)
+}
+
+func parse(compact string, bootstrap bool) (*Proof, error) {
 	if len(compact) > protocol.DeviceProofMaxBytes {
 		return nil, errors.New("deviceproof: proof too large")
 	}
@@ -210,7 +242,7 @@ func Parse(compact string) (*Proof, error) {
 	if err := strictObject(claimJSON, claimMembers, &c); err != nil {
 		return nil, fmt.Errorf("deviceproof: claims: %w", err)
 	}
-	if err := c.complete(); err != nil {
+	if err := c.complete(bootstrap); err != nil {
 		return nil, err
 	}
 

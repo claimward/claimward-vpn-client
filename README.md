@@ -31,7 +31,7 @@ library they share.
 | `pkg/helper` | The privileged helper (root / SYSTEM), shared by the three apps: enrolls, owns the tunnel, keeps the server's lease, watches route pushes. Each app's helper binary is a `main` that loads its configuration and listens |
 | `pkg/hproto`, `pkg/helperclient` | The helper's socket protocol (`connect`, `tenants`, `renew`, `down`, `status`) and the app's client for it |
 | `pkg/deviceproof` | Device-approval proof (design: claimward-vpn-server `docs/design/device-approval.md`): builds and strictly parses the `Claimward-Device-Proof` ES256 compact JWS (bound to method, URL, WireGuard key and the bearer hash), the machine-key fingerprint (full SHA-256, hex, and the short `CW-XXXXX-XXXXX-XXXXX-XXXXX` form an administrator compares) and the JWK. Shared with the server; fuzzed |
-| `pkg/machinekey` | The machine key behind the proof: a `Key` interface (public key, protection class, sign) with no software backend. A machine with no hardware-backed key (Secure Enclave, TPM) has none and is refused; `machinekeytest` is a test-only software key that no production package may import (enforced by a test) |
+| `pkg/machinekey` | The machine key behind the proof: a `Key` interface (public key, protection class, sign); `Open` gives the Secure Enclave key on macOS, with no software backend. A machine with no hardware-backed key (Secure Enclave, TPM) has none and is refused; `machinekeytest` is a test-only software key that no production package may import (enforced by a test) |
 | `pkg/tokenstore` | session store in the platform secret store (Keychain, DPAPI, Secret Service; auth tokens, device key, chosen tenant), used by `pkg/appcore` in all three apps |
 
 ## Architecture (end to end)
@@ -293,6 +293,38 @@ The proof is signed by a non-exportable machine key and sent at enrollment only 
 heartbeat is unchanged). The wire format, error codes (`use_device_nonce`,
 `device_not_approved`, `device_revoked`, ...) and the `Claimward-Device-Nonce` retry are
 in `pkg/protocol` and `pkg/deviceproof`.
+
+On macOS the machine key is a Secure Enclave P-256 key (`machinekey.Open(path)`,
+through `github.com/go-macos/keychain` v0.4.1). The root helper keeps its opaque
+representation in `/var/db/claimward/machine-key.blob` (file 0600 in a 0700
+directory, created without replacing an existing file, so one machine has one key).
+If that file exists but the Secure Enclave refuses it or does not answer, `Open`
+returns `ErrBlobUnusable` and never makes a new key: a new key is a new machine
+identity that an administrator would have to approve again, and a timeout is not a
+verdict on the old one. A Mac without a Secure Enclave gets `ErrUnavailable`, and so
+does a Mac whose Security framework refuses to create a key (the two are not told
+apart; nothing is created or stored, and the next start tries again).
+The key directory must be a real directory owned by the helper's user and not
+writable by group or others, and the file must be owned by it too: whoever can write there could
+plant a key blob or delete the real one (which would silently become a new identity), so
+`Open` refuses it. The file is opened once and checked against what was inspected. The
+file and its directory entry are flushed before `Open` returns, and a helper that loses
+a race on the first start uses the winner's key.
+The unit tests use a fake enclave; the real one is not exercised in CI.
+
+`client.Client.Device` (a `client.DeviceKey`, which `machinekey.Key` satisfies) makes
+`Enroll` carry the proof. A client that holds no nonce yet sends a bootstrap proof
+(`deviceproof.BuildBootstrap`: no `nonce` claim, signed like any other) on that first
+request only; the server answers `401 use_device_nonce` with a fresh
+`Claimward-Device-Nonce`, and `Enroll` sends the request exactly once more with a proof
+over that nonce. A second `401`, or a `401` without a usable nonce, is returned as the
+`*client.ServerError` it is: there is no placeholder nonce and no loop. The latest nonce
+the server sent is kept for the next call. `ParseBootstrap` is the server's counterpart;
+a proof it accepts with an empty nonce must never be admitted as an enrollment.
+`client.Backoff(err)` says whether a refusal is worth retrying and after how long
+(`device_not_approved` 30 s, `too_many_pending` 1 min, `device_list_unavailable` 10 s;
+a `Retry-After` in seconds wins, capped at one hour). `too_many_devices`,
+`device_revoked`, `device_not_for_identity` and `device_protection_mismatch` are final.
 
 ## Tenants
 
