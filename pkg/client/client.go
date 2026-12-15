@@ -140,11 +140,26 @@ func usableNonce(h http.Header) string {
 		return ""
 	}
 	for i := 0; i < len(n); i++ {
-		if n[i] <= ' ' || n[i] >= 0x7f {
+		if !nonceByte(n[i]) {
 			return ""
 		}
 	}
 	return n
+}
+
+// nonceByte reports whether b is in the alphabet a nonce may use: base64url,
+// base64 and the unreserved URI marks. Nothing here is escaped by JSON, so a
+// nonce of maxNonceBytes always fits the proof size limit.
+func nonceByte(b byte) bool {
+	switch {
+	case b >= 'a' && b <= 'z', b >= 'A' && b <= 'Z', b >= '0' && b <= '9':
+		return true
+	}
+	switch b {
+	case '-', '_', '.', '~', '+', '/', '=', ':':
+		return true
+	}
+	return false
 }
 
 func (c *Client) cachedNonce() string {
@@ -295,6 +310,9 @@ func (c *Client) doHeaders(ctx context.Context, method, path, bearer string, ext
 // parseRetryAfter reads a Retry-After given in seconds; anything else is 0.
 func parseRetryAfter(v string) time.Duration {
 	secs, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
+	if errors.Is(err, strconv.ErrRange) {
+		return MaxBackoff
+	}
 	if err != nil {
 		return 0
 	}

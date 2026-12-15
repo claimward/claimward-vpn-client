@@ -203,6 +203,11 @@ func TestUsableNonce(t *testing.T) {
 		"a\x00b":                             false,
 		"a\x7fb":                             false,
 		"café":                               false,
+		"<":                                  false,
+		"a\"b":                               false,
+		"a\\b":                               false,
+		"a&b":                                false,
+		strings.Repeat("<", maxNonceBytes):   false,
 		strings.Repeat("x", maxNonceBytes):   true,
 		strings.Repeat("x", maxNonceBytes+1): false,
 	}
@@ -343,7 +348,7 @@ func TestParseRetryAfter(t *testing.T) {
 		"Wed, 21 Oct 2026 07:28": 0,
 		"3600":                   time.Hour,
 		"3601":                   MaxBackoff,
-		"99999999999999":         0, // beyond uint32: not a plausible delay
+		"99999999999999":         MaxBackoff, // beyond uint32: still the cap, not the default
 	}
 	for in, want := range cases {
 		if got := parseRetryAfter(in); got != want {
