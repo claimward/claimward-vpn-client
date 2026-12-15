@@ -17,7 +17,11 @@ import (
 )
 
 // ErrUnavailable is returned when the machine has no key hardware this client
-// can use (no Secure Enclave, no TPM, or a platform without a backend yet).
+// can use: no Secure Enclave, no TPM, a platform without a backend yet, or (on
+// macOS) the Security framework refusing to create a key, which is how a Mac
+// without an enclave answers and which this package cannot tell apart from a
+// refusal on a Mac that has one. Either way no key is made and the machine is
+// not enrolled; a later start tries again.
 var ErrUnavailable = errors.New("machinekey: no hardware key store available on this machine")
 
 // Key is a machine key. Its private part never leaves the hardware: there is no
