@@ -1,0 +1,320 @@
+package machinekey
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/claimward/claimward-vpn-client/pkg/protocol"
+	"github.com/go-macos/keychain"
+)
+
+// fakeKey stands in for a Secure Enclave key: the "blob" is the key's identity.
+type fakeKey struct {
+	blob   []byte
+	closed int
+}
+
+func (k *fakeKey) Blob() []byte                  { return append([]byte(nil), k.blob...) }
+func (k *fakeKey) PublicKey() []byte             { return append([]byte{0x04}, bytes.Repeat(k.blob[:1], 64)...) }
+func (k *fakeKey) Sign(m []byte) ([]byte, error) { return append([]byte("sig:"), m...), nil }
+func (k *fakeKey) Close()                        { k.closed++ }
+
+type fakeBackend struct {
+	newCalls, loadCalls int
+	newErr, loadErr     error
+	next                byte
+	onNew               func(*fakeKey)
+}
+
+func (b *fakeBackend) Class() string { return protocol.ProtectionSecureEnclave }
+
+func (b *fakeBackend) New() (hwKey, error) {
+	b.newCalls++
+	if b.newErr != nil {
+		return nil, b.newErr
+	}
+	b.next++
+	k := &fakeKey{blob: bytes.Repeat([]byte{b.next}, 200)}
+	if b.onNew != nil {
+		b.onNew(k)
+	}
+	return k, nil
+}
+
+func (b *fakeBackend) Load(blob []byte) (hwKey, error) {
+	b.loadCalls++
+	if b.loadErr != nil {
+		return nil, b.loadErr
+	}
+	return &fakeKey{blob: blob}, nil
+}
+
+func keyPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "claimward", "machine-key.blob")
+}
+
+func TestOpenCreatesThenReloadsTheSameKey(t *testing.T) {
+	p := keyPath(t)
+	b := &fakeBackend{}
+	k1, err := openBlobStore(p, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k1.Protection() != protocol.ProtectionSecureEnclave {
+		t.Fatalf("protection %q", k1.Protection())
+	}
+	pub1, _ := k1.Public()
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("file mode %o, want 600", fi.Mode().Perm())
+	}
+	di, _ := os.Stat(filepath.Dir(p))
+	if di.Mode().Perm() != 0o700 {
+		t.Fatalf("dir mode %o, want 700", di.Mode().Perm())
+	}
+	if err := k1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	k2, err := openBlobStore(p, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub2, _ := k2.Public()
+	if !bytes.Equal(pub1, pub2) {
+		t.Fatal("a second open returned a different key")
+	}
+	if b.newCalls != 1 || b.loadCalls != 1 {
+		t.Fatalf("new=%d load=%d, want 1 and 1", b.newCalls, b.loadCalls)
+	}
+	if sig, err := k2.Sign([]byte("m")); err != nil || string(sig) != "sig:m" {
+		t.Fatalf("sign: %q %v", sig, err)
+	}
+	// No temporary file is left behind.
+	ents, _ := os.ReadDir(filepath.Dir(p))
+	if len(ents) != 1 {
+		t.Fatalf("%d entries in the key directory, want 1", len(ents))
+	}
+}
+
+func TestOpenNeverReplacesAKeyItCannotLoad(t *testing.T) {
+	for name, loadErr := range map[string]error{
+		"refused blob": errors.New("invalid representation"),
+		"timeout":      errors.New("secureenclave-load-timeout"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := keyPath(t)
+			b := &fakeBackend{}
+			k, err := openBlobStore(p, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			k.Close()
+			before, _ := os.ReadFile(p)
+			b.loadErr = loadErr
+			_, err = openBlobStore(p, b)
+			if !errors.Is(err, ErrBlobUnusable) {
+				t.Fatalf("err = %v, want ErrBlobUnusable", err)
+			}
+			if b.newCalls != 1 {
+				t.Fatalf("a new key was created after a load failure (%d New calls)", b.newCalls)
+			}
+			after, _ := os.ReadFile(p)
+			if !bytes.Equal(before, after) {
+				t.Fatal("the key file changed")
+			}
+		})
+	}
+}
+
+func TestOpenUnavailable(t *testing.T) {
+	p := keyPath(t)
+	b := &fakeBackend{newErr: ErrUnavailable}
+	if _, err := openBlobStore(p, b); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a key file exists after a failed creation: %v", err)
+	}
+	// An existing file and a backend that turned unavailable: not a blob verdict.
+	b = &fakeBackend{}
+	if _, err := openBlobStore(p, b); err != nil {
+		t.Fatal(err)
+	}
+	b.loadErr = ErrUnavailable
+	if _, err := openBlobStore(p, b); !errors.Is(err, ErrUnavailable) || errors.Is(err, ErrBlobUnusable) {
+		t.Fatalf("load: %v", err)
+	}
+}
+
+func TestOpenRefusesUnsafeFiles(t *testing.T) {
+	t.Run("group readable", func(t *testing.T) {
+		p := keyPath(t)
+		b := &fakeBackend{}
+		k, err := openBlobStore(p, b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k.Close()
+		if err := os.Chmod(p, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := openBlobStore(p, b); err == nil || b.loadCalls != 0 || b.newCalls != 1 {
+			t.Fatalf("err=%v load=%d new=%d", err, b.loadCalls, b.newCalls)
+		}
+	})
+	t.Run("symlink", func(t *testing.T) {
+		p := keyPath(t)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(filepath.Dir(p), "elsewhere")
+		if err := os.WriteFile(target, bytes.Repeat([]byte{1}, 100), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, p); err != nil {
+			t.Skip("no symlinks:", err)
+		}
+		b := &fakeBackend{}
+		if _, err := openBlobStore(p, b); err == nil || b.loadCalls != 0 || b.newCalls != 0 {
+			t.Fatalf("err=%v load=%d new=%d", err, b.loadCalls, b.newCalls)
+		}
+	})
+	for name, size := range map[string]int{"empty": 0, "oversize": maxBlobFile + 1} {
+		t.Run(name, func(t *testing.T) {
+			p := keyPath(t)
+			if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, make([]byte, size), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			b := &fakeBackend{}
+			if _, err := openBlobStore(p, b); !errors.Is(err, ErrBlobUnusable) || b.newCalls != 0 {
+				t.Fatalf("err=%v new=%d", err, b.newCalls)
+			}
+		})
+	}
+}
+
+func TestWriteBlobDoesNotOverwrite(t *testing.T) {
+	p := keyPath(t)
+	if err := writeBlob(p, []byte("first")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeBlob(p, []byte("second")); err == nil {
+		t.Fatal("a second writeBlob replaced the key file")
+	}
+	got, _ := os.ReadFile(p)
+	if string(got) != "first" {
+		t.Fatalf("file holds %q", got)
+	}
+}
+
+func TestMapSEErrorUnsupportedIsUnavailable(t *testing.T) {
+	// The keychain package returns ErrUnsupported off darwin. Open itself is
+	// not called: on a Mac it would make a real key.
+	k, err := seResult(nil, "create", keychain.ErrUnsupported)
+	if !errors.Is(err, ErrUnavailable) || k != nil {
+		t.Fatalf("ErrUnsupported became %v, %v", k, err)
+	}
+	other := errors.New("secureenclave-create-timeout")
+	k, err = seResult(nil, "create", other)
+	if errors.Is(err, ErrUnavailable) || !errors.Is(err, other) || k != nil {
+		t.Fatalf("a timeout became %v, %v", k, err)
+	}
+	k, err = seResult(&keychain.SecureEnclaveKey{}, "load", nil)
+	if err != nil || k == nil {
+		t.Fatalf("success became %v, %v", k, err)
+	}
+}
+
+func TestOpenFailsWhenTheFileCannotBeWritten(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop this user")
+	}
+	// The directory cannot be created: its parent is read-only.
+	parent := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(parent, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	var made *fakeKey
+	b := &fakeBackend{onNew: func(k *fakeKey) { made = k }}
+	_, err := openBlobStore(filepath.Join(parent, "d", "machine-key.blob"), b)
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Op != "mkdir" {
+		t.Fatalf("err = %v, want the mkdir failure", err)
+	}
+	if made == nil || made.closed != 1 {
+		t.Fatal("the key created for a file that could not be written was not closed")
+	}
+	if err := writeBlob(filepath.Join(parent, "d", "k"), []byte("x")); err == nil {
+		t.Fatal("writeBlob under a regular file succeeded")
+	}
+}
+
+func TestWriteBlobCannotCreateTheTemporaryFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("a read-only directory does not stop this user")
+	}
+	dir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := writeBlob(filepath.Join(dir, "k"), []byte("x"))
+	var pe *fs.PathError
+	if !errors.As(err, &pe) || pe.Op != "open" {
+		t.Fatalf("writeBlob into a read-only directory: %v", err)
+	}
+}
+
+func TestWriteBlobFailedFlushIsNotLinkedIntoPlace(t *testing.T) {
+	p := keyPath(t)
+	boom := errors.New("disk full")
+	old := syncFile
+	syncFile = func(*os.File) error { return boom }
+	defer func() { syncFile = old }()
+	if err := writeBlob(p, []byte("x")); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("a key file exists after a failed flush: %v", err)
+	}
+	ents, _ := os.ReadDir(filepath.Dir(p))
+	if len(ents) != 0 {
+		t.Fatalf("%d files left in the key directory", len(ents))
+	}
+}
+
+func TestOpenRefusesADirectoryInPlaceOfTheFile(t *testing.T) {
+	p := keyPath(t)
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeBackend{}
+	_, err := openBlobStore(p, b)
+	if err == nil || !strings.Contains(err.Error(), "not a regular file") || b.newCalls+b.loadCalls != 0 {
+		t.Fatalf("err=%v new=%d load=%d", err, b.newCalls, b.loadCalls)
+	}
+}
+
+func TestOpenReportsAnUnreadablePath(t *testing.T) {
+	// Lstat fails for a reason other than "does not exist": no key is created.
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b := &fakeBackend{}
+	if _, err := openBlobStore(filepath.Join(parent, "k"), b); err == nil || b.newCalls != 0 {
+		t.Fatalf("err=%v new=%d", err, b.newCalls)
+	}
+}

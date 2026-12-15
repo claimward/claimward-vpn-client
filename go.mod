@@ -4,6 +4,7 @@ go 1.27.5
 
 require (
 	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-macos/keychain v0.4.0
 	github.com/godbus/dbus/v5 v5.2.4
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
@@ -15,7 +16,9 @@ require (
 )
 
 require (
+	github.com/ebitengine/purego v0.11.3 // indirect
 	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
+	github.com/go-macos/objc v0.13.0 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
