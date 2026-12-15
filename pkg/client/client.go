@@ -309,13 +309,10 @@ func (c *Client) doHeaders(ctx context.Context, method, path, bearer string, ext
 
 // parseRetryAfter reads a Retry-After given in seconds; anything else is 0.
 func parseRetryAfter(v string) time.Duration {
-	secs, err := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
-	if errors.Is(err, strconv.ErrRange) {
-		return MaxBackoff
-	}
-	if err != nil {
-		return 0
-	}
+	// ParseUint returns 0 for a malformed value and the largest uint32 for
+	// one beyond range, so its error adds no information here: both cases
+	// are answered by the value, and the tests pin each.
+	secs, _ := strconv.ParseUint(strings.TrimSpace(v), 10, 32)
 	if secs > uint64(MaxBackoff/time.Second) {
 		return MaxBackoff
 	}
