@@ -81,6 +81,26 @@ func TestParseKeyFile(t *testing.T) {
 	}
 }
 
+// The fuzzer (CI run 49602597918) found a key whose last base64 character has
+// non-zero unused bits: the decoder accepts it and names the same key as the
+// canonical text. A key file holds the canonical text only.
+func TestParseKeyFileRefusesNonCanonicalBase64(t *testing.T) {
+	good := keyFile{Version: 1, Server: "https://vpn.example", Owner: "uid:7", PrivateKey: "GEvGFA+vS/NYHD79vHPpNYLCVcLMIDHGexmBJcBjuk0="}
+	if _, _, err := parseKeyFile(keyJSON(t, good)); err != nil {
+		t.Fatalf("canonical key refused: %v", err)
+	}
+	for name, key := range map[string]string{
+		"trailing bits": "GEvGFA+vS/NYHD79vHPpNYLCVcLMIDHGexmBJcBjuk1=",
+		"newline":       "GEvGFA+vS/NYHD79vHPpNYLCV\ncLMIDHGexmBJcBjuk0=",
+	} {
+		bad := good
+		bad.PrivateKey = key
+		if _, _, err := parseKeyFile(keyJSON(t, bad)); err == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
 func FuzzParseKeyFile(f *testing.F) {
 	pair, _ := wgkey.Generate()
 	good, _ := json.Marshal(keyFile{Version: 1, Server: "https://vpn.example", Owner: "uid:7", PrivateKey: pair.Private.String()})

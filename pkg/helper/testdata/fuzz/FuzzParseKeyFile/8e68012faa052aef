@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"server\":\"https://v\xd5\xd5\xd5\xd5\xd5\xd5\xd5ple\",\"owner\":\"uid:7\",\"private_key\":\"GEvGFA+vS/NYHD79vHPpNYLCVcLMIDHGexmBJcBjuk1=\"}")

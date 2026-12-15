@@ -57,6 +57,12 @@ func parseKeyFile(b []byte) (keyFile, wgkey.Pair, error) {
 	if err != nil {
 		return keyFile{}, wgkey.Pair{}, errors.New("key file: bad private key")
 	}
+	// Base64 decoding is lenient about the unused low bits of the last
+	// character, so several texts name one key. Only the canonical text is a
+	// key file: one key, one encoding.
+	if f.PrivateKey != pair.Private.String() {
+		return keyFile{}, wgkey.Pair{}, errors.New("key file: private key is not canonical base64")
+	}
 	if pair.Private == ([32]byte{}) {
 		return keyFile{}, wgkey.Pair{}, errors.New("key file: all-zero private key")
 	}
