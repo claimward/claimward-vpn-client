@@ -172,20 +172,26 @@ func (k *keyStore) resolve(server, owner string) (wgkey.Pair, error) {
 // write puts the file down whole beside itself and renames it over: a crash
 // leaves no file or the whole one. It is created 0600, in a directory 0700.
 func (k *keyStore) write(path string, f keyFile) error {
+	b, _ := json.Marshal(f) // plain strings: cannot fail
+	b = append(b, '\n')
+	// A file parseKeyFile would refuse must never be stored: it could then
+	// be neither read nor forgotten.
+	if len(b) > maxKeyFileBytes {
+		return fmt.Errorf("the key file would be %d bytes, the most it reads is %d: no key made", len(b), maxKeyFileBytes)
+	}
 	if err := os.MkdirAll(k.dir, 0o700); err != nil {
 		return err
 	}
 	if err := k.check(k.dir); err != nil {
 		return err
 	}
-	b, _ := json.Marshal(f) // plain strings: cannot fail
 	tmp := path + ".tmp"
 	_ = os.Remove(tmp) // a leftover of a crash
 	fh, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	_, err = fh.Write(append(b, '\n'))
+	_, err = fh.Write(b)
 	if err == nil {
 		err = fh.Sync()
 	}

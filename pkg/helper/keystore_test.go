@@ -215,6 +215,41 @@ func TestResolveStopsAtTheDirectoryBound(t *testing.T) {
 	}
 }
 
+// A key file parseKeyFile would refuse is never stored: resolve fails on the
+// first call and leaves nothing, and the longest server that fits round-trips.
+func TestResolveRefusesAFileItCouldNotReadBack(t *testing.T) {
+	url := func(n int) string { return "https://s/" + strings.Repeat("a", n) }
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	lo, hi := 0, maxKeyFileBytes // lo fits, hi does not
+	for hi-lo > 1 {
+		mid := (lo + hi) / 2
+		if _, err := k.resolve(url(mid), "u"); err != nil {
+			hi = mid
+		} else {
+			lo = mid
+		}
+	}
+	if lo < 3000 {
+		t.Fatalf("only %d bytes of URL fit", lo)
+	}
+	held, err := k.resolve(url(lo), "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, err := k.resolve(url(lo), "u"); err != nil || again.Private != held.Private {
+		t.Errorf("the longest URL that fits does not round-trip: %v", err)
+	}
+	if _, err := k.resolve(url(hi), "u"); err == nil {
+		t.Fatal("a key file over the read limit was stored")
+	}
+	if _, _, err := k.readFile(k.path(url(hi), "u")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused key was written: %v", err)
+	}
+	if _, err := k.forget(url(lo), "u"); err != nil {
+		t.Errorf("forget: %v", err)
+	}
+}
+
 // resolve makes no key for a server the helper no longer trusts, and says so;
 // a key already held is not judged by it.
 func TestResolveMakesNoKeyForAnUntrustedServer(t *testing.T) {
