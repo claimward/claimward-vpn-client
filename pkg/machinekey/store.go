@@ -154,6 +154,8 @@ func readBlob(path string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
+	// Unix: the file we opened is the file we checked. (On Windows os.Lstat
+	// resolves the identity lazily by path, so this cannot see a swap there.)
 	fi2, err := f.Stat()
 	if err != nil || !os.SameFile(fi, fi2) {
 		return nil, fmt.Errorf("machinekey: %s changed while it was being read, refusing it", path)

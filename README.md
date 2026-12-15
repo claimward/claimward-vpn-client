@@ -295,7 +295,7 @@ heartbeat is unchanged). The wire format, error codes (`use_device_nonce`,
 in `pkg/protocol` and `pkg/deviceproof`.
 
 On macOS the machine key is a Secure Enclave P-256 key (`machinekey.Open(path)`,
-through `github.com/go-macos/keychain` v0.4.0). The root helper keeps its opaque
+through `github.com/go-macos/keychain` v0.4.1). The root helper keeps its opaque
 representation in `/var/db/claimward/machine-key.blob` (file 0600 in a 0700
 directory, created without replacing an existing file, so one machine has one key).
 If that file exists but the Secure Enclave refuses it or does not answer, `Open`
