@@ -546,6 +546,50 @@ func TestOpenUsesTheKeyOfAHelperThatWonTheRace(t *testing.T) {
 	}
 }
 
+func TestReadBlobModeAndSizeBoundaries(t *testing.T) {
+	if !strictModes {
+		t.Skip("no Unix modes here")
+	}
+	mk := func(dirMode, fileMode os.FileMode, size int) string {
+		dir := filepath.Join(t.TempDir(), "d")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, "k")
+		if err := os.WriteFile(p, bytes.Repeat([]byte{1}, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, fileMode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, dirMode); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	for _, m := range []os.FileMode{0o702, 0o720, 0o770, 0o707} {
+		if _, err := readBlob(mk(m, 0o600, 10)); err == nil {
+			t.Errorf("directory mode %o accepted", m)
+		}
+	}
+	for _, m := range []os.FileMode{0o750, 0o705} {
+		if _, err := readBlob(mk(m, 0o600, 10)); err != nil {
+			t.Errorf("directory mode %o refused: %v", m, err)
+		}
+	}
+	for _, m := range []os.FileMode{0o604, 0o640, 0o602, 0o660, 0o606} {
+		if _, err := readBlob(mk(0o700, m, 10)); err == nil {
+			t.Errorf("file mode %o accepted", m)
+		}
+	}
+	if b, err := readBlob(mk(0o700, 0o600, maxBlobFile)); err != nil || len(b) != maxBlobFile {
+		t.Errorf("a %d-byte blob: %d bytes, err = %v", maxBlobFile, len(b), err)
+	}
+	if _, err := readBlob(mk(0o700, 0o600, maxBlobFile+1)); !errors.Is(err, ErrBlobUnusable) {
+		t.Errorf("an oversized blob: err = %v", err)
+	}
+}
+
 func TestReadBlobMissingFileIsNotExist(t *testing.T) {
 	p := keyPath(t)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
