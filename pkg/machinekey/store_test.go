@@ -577,7 +577,7 @@ func TestReadBlobModeAndSizeBoundaries(t *testing.T) {
 			t.Errorf("directory mode %o refused: %v", m, err)
 		}
 	}
-	for _, m := range []os.FileMode{0o604, 0o640, 0o602, 0o660, 0o606} {
+	for _, m := range []os.FileMode{0o604, 0o640, 0o602, 0o660, 0o606, 0o620, 0o610, 0o601, 0o677, 0o607, 0o670} {
 		if _, err := readBlob(mk(0o700, m, 10)); err == nil {
 			t.Errorf("file mode %o accepted", m)
 		}
@@ -587,6 +587,12 @@ func TestReadBlobModeAndSizeBoundaries(t *testing.T) {
 	}
 	if _, err := readBlob(mk(0o700, 0o600, maxBlobFile+1)); !errors.Is(err, ErrBlobUnusable) {
 		t.Errorf("an oversized blob: err = %v", err)
+	}
+}
+
+func TestMaxBlobFileIsPinned(t *testing.T) {
+	if maxBlobFile != 4096 {
+		t.Fatalf("maxBlobFile = %d: a real blob is a few hundred bytes, the bound must stay small", maxBlobFile)
 	}
 }
 

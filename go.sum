@@ -4,8 +4,8 @@ github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
 github.com/go-jose/go-jose/v4 v4.1.8 h1:k38WifTutpGuqt6Imq9xW1OgCvnWFri0Nz7FnfiACM8=
 github.com/go-jose/go-jose/v4 v4.1.8/go.mod h1:x4oUasVrzR7071A4TnHLGSPpNOm2a21K9Kf04k1rs08=
-github.com/go-macos/keychain v0.4.0 h1:2ntLsrA4GRgL7erzLxF3bJjcO03KJ6yRCYGNMiArHIs=
-github.com/go-macos/keychain v0.4.0/go.mod h1:E/BpFfHyJwP+KnCaBgt0pg172sWsih3cd5DqPCAuugM=
+github.com/go-macos/keychain v0.4.1 h1:jXgvbcwvHn5xOcq4jRtgcqQxzBBYfrcyjG1SUGgxR0U=
+github.com/go-macos/keychain v0.4.1/go.mod h1:E/BpFfHyJwP+KnCaBgt0pg172sWsih3cd5DqPCAuugM=
 github.com/go-macos/objc v0.13.0 h1:c7dvIpoHa94F8LSol0fXuf58nv++vwen9Z89jEfxAWw=
 github.com/go-macos/objc v0.13.0/go.mod h1:ao+SmTFBrkZdP+488hFTrSFvCtJ36McKKhNNOlcFXrQ=
 github.com/godbus/dbus/v5 v5.2.4 h1:F2gUCy++NMIxGmo9J+z5le/+ZC8W1OgeR51P4i9ZB/U=

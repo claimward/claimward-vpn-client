@@ -104,7 +104,7 @@ var callerUID = os.Geteuid
 var afterLstat = func() {}
 
 // checkDir refuses a key directory that is not the caller's own, real
-// directory closed to group and others: whoever can write it can plant a key
+// directory not writable by group or others: whoever can write it can plant a key
 // blob (a signing capability on this machine) or delete the real one, which
 // silently becomes a new identity. A missing directory returns its fs error.
 func checkDir(dir string) error {

@@ -12,7 +12,7 @@ import (
 // representation. The blob is not a secret, but whoever holds it can ask the
 // enclave to sign (the key needs no user presence), and a replaced or deleted
 // file is a different machine identity: the directory must be the helper's own
-// and closed to others (checkDir refuses it otherwise).
+// and not writable by others (checkDir refuses it otherwise).
 const DefaultPath = "/var/db/claimward/machine-key.blob"
 
 // seBackend is the real Secure Enclave, through github.com/go-macos/keychain.
