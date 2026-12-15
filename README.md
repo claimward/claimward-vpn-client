@@ -328,8 +328,8 @@ again. **The migration changes the device's WireGuard public key**; the next enr
 binds the new one, and no new approval is needed, because the server ties a device's
 approval to the machine key (the Secure Enclave fingerprint), not to the WireGuard key,
 which is free to rotate (server design 7.3). The device needs approving again only after
-a full OS reinstall (7.4) or a machine-key rotation; an app or macOS update changes
-neither key. Revoking a server drops its
+a full OS reinstall (7.4), a machine-key rotation, or a lost key blob (above); an app or
+macOS update does not change the machine key. Revoking a server drops its
 keys (a caller that is not an administrator drops its own key only; other users' keys
 stay), and says so in its answer when a key file could not be removed or read. The
 helper makes no key for a server whose approval a revoke just removed, and keeps at most
