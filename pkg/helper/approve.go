@@ -98,9 +98,7 @@ func (s *Server) revokeAs(p Peer, spec *hproto.ConnectSpec) hproto.Response {
 	if p.Admin {
 		owner = ""
 	}
-	if _, err := s.keys.forget(server, owner); err != nil {
-		s.log.Warn("forget the held keys", "server", server, "err", err)
-	}
+	_, forgetErr := s.keys.forget(server, owner)
 	s.mu.Lock()
 	old := s.stopLocked(server)
 	s.clearErrLocked(server)
@@ -109,6 +107,12 @@ func (s *Server) revokeAs(p Peer, spec *hproto.ConnectSpec) hproto.Response {
 		s.deregister(old)
 	}
 	s.log.Info("server approval revoked", "server", server)
+	if forgetErr != nil {
+		// The approval is gone and the tunnel is down; the caller must know that
+		// a key of the server may still be on disk.
+		s.log.Warn("forget the held keys", "server", server, "err", forgetErr)
+		return hproto.Response{Error: "the approval was revoked, but its held keys were not all forgotten: " + forgetErr.Error()}
+	}
 	return s.approvedList()
 }
 

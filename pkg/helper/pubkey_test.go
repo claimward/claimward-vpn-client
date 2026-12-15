@@ -329,8 +329,13 @@ func TestRevokeForgetsTheHeldKeys(t *testing.T) {
 		if err := s.approvals.add(approvedEntry{URL: v.URL, Identity: "x", Name: "n"}); err != nil {
 			t.Fatal(err)
 		}
-		if r := s.revokeAs(tc.who, &hproto.ConnectSpec{ServerURL: v.URL}); !r.OK {
+		// The stray file cannot be judged: the revoke is done, and says that a
+		// file was left rather than staying silent about it.
+		if r := s.revokeAs(tc.who, &hproto.ConnectSpec{ServerURL: v.URL}); r.OK || !strings.Contains(r.Error, "stray.key") {
 			t.Fatalf("%v: %+v", tc.who, r)
+		}
+		if _, ok, _ := s.approvals.lookup(v.URL); ok {
+			t.Errorf("%v: the approval outlived the revocation", tc.who)
 		}
 		ents, _ := os.ReadDir(s.keys.dir)
 		if len(ents) != tc.left+1 { // and the stray file
@@ -346,24 +351,49 @@ func TestRevokeForgetsTheHeldKeys(t *testing.T) {
 	}
 }
 
+// ⛔ A key is not made for a server whose approval a revoke has just removed: a
+// resolve that raced the revoke finds the approval gone (under the keys lock)
+// and makes nothing, so no file outlives the revocation.
+func TestNoKeyIsMadeAfterTheApprovalIsRevoked(t *testing.T) {
+	v := newLeaseServer(t)
+	s, _ := leasedHelper(t) // no server in the configuration: v is one a person approved
+	s.keys = &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	s.keys.trusted = s.stillTrusted
+	s.approvals = &approvals{path: filepath.Join(t.TempDir(), "approved.json")}
+	if err := s.approvals.add(approvedEntry{URL: v.URL, Identity: "x", Name: "n"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.keys.resolve(v.URL, alice.ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.revokeAs(alice, &hproto.ConnectSpec{ServerURL: v.URL}); !r.OK {
+		t.Fatalf("revoke: %+v", r)
+	}
+	if _, err := s.keys.resolve(v.URL, alice.ID); err == nil {
+		t.Error("a key was made after the revocation")
+	}
+	if ents, _ := os.ReadDir(s.keys.dir); len(ents) != 0 {
+		t.Errorf("files outlived the revocation: %v", ents)
+	}
+}
+
 // The app asks the helper over the socket and gets the public key, or the
 // typed refusal when the server does not ask for a proof.
 func TestTheAppAsksForThePublicKeyOverTheSocket(t *testing.T) {
 	v := newVPNServer(t)
 	c, s, _ := helperFor(t, v.URL)
-	pair, _ := wgkey.Generate()
 
-	if _, err := c.PublicKey(v.URL, ""); !errors.Is(err, helperclient.ErrKeyNotHeld) {
+	if _, err := c.PublicKey(v.URL); !errors.Is(err, helperclient.ErrKeyNotHeld) {
 		t.Fatalf("a plain server: %v", err)
 	}
 	s.UseDiscovery(func(_ context.Context, server string) (*protocol.Configuration, error) {
 		return asking(protocol.DeviceApprovalRequired, protocol.DeviceProofAlg), nil
 	})
-	pub, err := c.PublicKey(v.URL, pair.Private.String())
-	if err != nil || pub == "" || pub == pair.Public.String() { // the sent key is ignored
+	pub, err := c.PublicKey(v.URL)
+	if err != nil || pub == "" {
 		t.Fatalf("public key: %q %v", pub, err)
 	}
-	if again, err := c.PublicKey(v.URL, ""); err != nil || again != pub {
+	if again, err := c.PublicKey(v.URL); err != nil || again != pub {
 		t.Errorf("again: %q %v", again, err)
 	}
 }

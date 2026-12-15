@@ -546,7 +546,7 @@ func (c *Core) Login(ctx context.Context, server, providerID string) error {
 
 // session loads the signed-in session at a server and the bearer to show it.
 func (c *Core) session(ctx context.Context, server string) (ServerEntry, *tokenstore.Session, string, error) {
-	e, _, p, err := c.resolve(ctx, server, "")
+	e, doc, p, err := c.resolve(ctx, server, "")
 	if err != nil {
 		return e, nil, "", err
 	}
@@ -558,7 +558,7 @@ func (c *Core) session(ctx context.Context, server string) (ServerEntry, *tokens
 	if sess == nil || sess.Bearer == "" {
 		return e, nil, "", errors.New("not signed in")
 	}
-	pub, keyChanged, err := c.deviceKey(e, sess)
+	pub, keyChanged, err := c.deviceKey(e, doc, sess)
 	if err != nil {
 		return e, nil, "", err
 	}
@@ -582,22 +582,22 @@ func (c *Core) session(ctx context.Context, server string) (ServerEntry, *tokens
 // deviceKey is the public half of the device's WireGuard key at a server, and
 // whether sess changed. A server that asks for a device proof has its key made
 // and kept by the helper (design 7.6), as root, where malware running as the
-// person cannot copy it: the key this app held before is handed over once (the
-// helper adopts it, so the server sees the same public key) and then forgotten
-// from sess. Any other server keeps the app's own key, made here when missing.
+// person cannot copy it. The helper makes the key itself and never takes one
+// from the app: the app sends no private key, and drops the one it held before
+// once it has the public half. ⛔ That migration CHANGES the device's public key
+// at the server: one that tied an approval to the old key needs the device
+// approved again. Any other server keeps the app's own key, made here when
+// missing.
 //
-// An old helper that does not know the action, or one that cannot make the key,
-// is an error: the key of such a server is never made in the app.
-func (c *Core) deviceKey(e ServerEntry, sess *tokenstore.Session) (pub string, changed bool, err error) {
-	var doc *protocol.Configuration
-	if d := c.discClient(); d != nil {
-		doc, _ = d.Cached(e.URL)
-	}
+// doc is the discovery document the caller's resolve returned (nil if none). An
+// old helper that does not know the action, or one that cannot make the key, is
+// an error: the key of such a server is never made in the app.
+func (c *Core) deviceKey(e ServerEntry, doc *protocol.Configuration, sess *tokenstore.Session) (pub string, changed bool, err error) {
 	if doc != nil && doc.DeviceApproval.AsksForProof() {
 		c.mu.Lock()
 		helper := c.helper
 		c.mu.Unlock()
-		pub, err := helper.PublicKey(e.URL, sess.WGPrivateKey)
+		pub, err := helper.PublicKey(e.URL)
 		if err == nil {
 			changed = sess.WGPrivateKey != ""
 			sess.WGPrivateKey = ""

@@ -80,7 +80,7 @@ func TestGoAuthnRegistersThePublicKeyFirst(t *testing.T) {
 	// registered (deviceKey, which is what hands bearerFor the public key).
 	bad := &tokenstore.Session{Bearer: "x", WGPrivateKey: "not a key"}
 	c := &Core{}
-	if _, _, err := c.deviceKey(ServerEntry{URL: "https://vpn.example"}, bad); err == nil {
+	if _, _, err := c.deviceKey(ServerEntry{URL: "https://vpn.example"}, nil, bad); err == nil {
 		t.Error("a broken device key was accepted")
 	}
 }

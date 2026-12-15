@@ -39,14 +39,15 @@ func (c *Client) Connect(spec hproto.ConnectSpec) (*hproto.Response, error) {
 var ErrKeyNotHeld = errors.New("the helper holds no WireGuard key for this server")
 
 // PublicKey is the public half (base64) of the WireGuard key the helper holds
-// for the server and this user, made if there is none. legacyPrivateKey is the
-// key the app held before, "" if it has none: the helper adopts it when it holds
-// no key yet (the migration), so the server keeps seeing the same public key.
-// The helper never returns a private key. A server that does not ask for a
-// device proof gives an error for which errors.Is(err, ErrKeyNotHeld) holds.
-func (c *Client) PublicKey(serverURL, legacyPrivateKey string) (string, error) {
+// for the server and this user, made by the helper if there is none. No private
+// key is sent: the helper never adopts one (design 7.6), and never returns one.
+// A device that held its own key before gets a NEW public key from this call, so
+// a server that tied an approval to the old key needs the device approved again.
+// A server that does not ask for a device proof gives an error for which
+// errors.Is(err, ErrKeyNotHeld) holds.
+func (c *Client) PublicKey(serverURL string) (string, error) {
 	resp, err := c.call(30*time.Second, hproto.Request{Action: hproto.ActionPublicKey,
-		Connect: &hproto.ConnectSpec{ServerURL: serverURL, PrivateKey: legacyPrivateKey}}, serverURL)
+		Connect: &hproto.ConnectSpec{ServerURL: serverURL}}, serverURL)
 	if err != nil {
 		var r *RefusalError
 		if errors.As(err, &r) && r.Code == hproto.ErrKeyNotHeld {

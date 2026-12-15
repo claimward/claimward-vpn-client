@@ -221,7 +221,7 @@ func New(cfg Config, os, platform string, log *slog.Logger) *Server {
 	if cfg.Keys == "" {
 		cfg.Keys = DefaultKeysDir
 	}
-	return &Server{
+	s := &Server{
 		cfg: cfg, os: os, platform: platform, log: log,
 		approvals: &approvals{path: cfg.Approvals, verify: checkOwner},
 		keys:      &keyStore{dir: cfg.Keys, verify: checkSecret},
@@ -243,6 +243,19 @@ func New(cfg Config, os, platform string, log *slog.Logger) *Server {
 		errOwners:     map[string]string{},
 		peers:         DefaultPeerSource,
 	}
+	s.keys.trusted = s.stillTrusted
+	return s
+}
+
+// stillTrusted says whether the helper deals with server (a canonical URL): the
+// administrator names it, or it is approved. A failure to read the approvals is
+// no.
+func (s *Server) stillTrusted(server string) bool {
+	if s.adminServer(server) {
+		return true
+	}
+	_, ok, err := s.approvals.lookup(server)
+	return err == nil && ok
 }
 
 // UseTunnels replaces how a tunnel is brought up (wgtun.Up by default): for

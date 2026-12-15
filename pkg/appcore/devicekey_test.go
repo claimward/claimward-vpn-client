@@ -84,6 +84,13 @@ func coreAt(t *testing.T, doc protocol.Configuration, sock string) (*Core, Serve
 	return c, ServerEntry{URL: srv.URL}
 }
 
+// docOf is the discovery document of e that coreAt read: what a session's
+// resolve hands to deviceKey.
+func docOf(c *Core, e ServerEntry) *protocol.Configuration {
+	doc, _ := c.discClient().Cached(e.URL)
+	return doc
+}
+
 var oneProvider = []protocol.Provider{{ID: provID, Kind: protocol.KindOIDC, Name: "Uni", OIDCIssuer: "https://login.example.org", OIDCClientID: "claimward"}}
 
 func asksForProof() protocol.Configuration {
@@ -98,23 +105,24 @@ func TestTheAppHandsItsOldKeyToTheHelperOnce(t *testing.T) {
 	held, _ := wgkey.Generate()
 	fh, sock := startFakeHelper(t, hproto.Response{OK: true, PublicKey: held.Public.String()})
 	c, e := coreAt(t, asksForProof(), sock)
-	sess, old := session(t)
+	sess, _ := session(t)
 
-	pub, changed, err := c.deviceKey(e, sess)
+	pub, changed, err := c.deviceKey(e, docOf(c, e), sess)
 	if err != nil || pub != held.Public.String() || !changed {
 		t.Fatalf("migration: %q changed %v err %v", pub, changed, err)
 	}
 	if sess.WGPrivateKey != "" {
-		t.Error("the app kept the private key it handed over")
+		t.Error("the app kept the private key it held")
 	}
 	reqs := fh.requests()
+	// ⛔ No private key is sent: the helper makes the key itself (design 7.6).
 	if len(reqs) != 1 || reqs[0].Action != hproto.ActionPublicKey || reqs[0].Connect == nil ||
-		reqs[0].Connect.ServerURL != e.URL || reqs[0].Connect.PrivateKey != old.Private.String() {
+		reqs[0].Connect.ServerURL != e.URL || reqs[0].Connect.PrivateKey != "" {
 		t.Fatalf("the helper was asked %+v", reqs)
 	}
 
 	// Afterwards nothing private is sent, and nothing needs saving.
-	pub, changed, err = c.deviceKey(e, sess)
+	pub, changed, err = c.deviceKey(e, docOf(c, e), sess)
 	if err != nil || pub != held.Public.String() || changed {
 		t.Fatalf("second call: %q changed %v err %v", pub, changed, err)
 	}
@@ -130,7 +138,7 @@ func TestTheAppMakesNoKeyOfItsOwnForAServerThatAsksForAProof(t *testing.T) {
 	_, sock := startFakeHelper(t, hproto.Response{Error: "device key: held key unreadable"})
 	c, e := coreAt(t, asksForProof(), sock)
 	sess := &tokenstore.Session{Bearer: "x"}
-	if _, _, err := c.deviceKey(e, sess); err == nil {
+	if _, _, err := c.deviceKey(e, docOf(c, e), sess); err == nil {
 		t.Error("a helper failure was ignored")
 	}
 	if sess.WGPrivateKey != "" {
@@ -138,13 +146,13 @@ func TestTheAppMakesNoKeyOfItsOwnForAServerThatAsksForAProof(t *testing.T) {
 	}
 
 	sess, old := session(t)
-	if _, _, err := c.deviceKey(e, sess); err == nil || sess.WGPrivateKey != old.Private.String() {
+	if _, _, err := c.deviceKey(e, docOf(c, e), sess); err == nil || sess.WGPrivateKey != old.Private.String() {
 		t.Errorf("a failed migration lost the old key: %v", err)
 	}
 
 	// No helper at all.
 	c2, e2 := coreAt(t, asksForProof(), filepath.Join(t.TempDir(), "nothing.sock"))
-	if _, _, err := c2.deviceKey(e2, &tokenstore.Session{}); err == nil {
+	if _, _, err := c2.deviceKey(e2, docOf(c2, e2), &tokenstore.Session{}); err == nil {
 		t.Error("no helper, and a key was made")
 	}
 }
@@ -156,14 +164,14 @@ func TestAPlainServerKeepsTheAppsKey(t *testing.T) {
 	fh, sock := startFakeHelper(t, hproto.Response{ErrorCode: hproto.ErrKeyNotHeld, Error: "not held"})
 	c, e := coreAt(t, protocol.Configuration{Version: 2, ServerName: "Plain", Providers: oneProvider}, sock)
 	sess := &tokenstore.Session{Bearer: "x"}
-	pub, changed, err := c.deviceKey(e, sess)
+	pub, changed, err := c.deviceKey(e, docOf(c, e), sess)
 	if err != nil || !changed || sess.WGPrivateKey == "" {
 		t.Fatalf("made %q changed %v err %v", pub, changed, err)
 	}
 	if p, _ := wgkey.ParsePrivate(sess.WGPrivateKey); p.Public.String() != pub {
 		t.Error("the public key is not the session's")
 	}
-	if pub2, changed, _ := c.deviceKey(e, sess); pub2 != pub || changed {
+	if pub2, changed, _ := c.deviceKey(e, docOf(c, e), sess); pub2 != pub || changed {
 		t.Errorf("the key changed: %q %v", pub2, changed)
 	}
 	if n := len(fh.requests()); n != 0 {
@@ -174,9 +182,22 @@ func TestAPlainServerKeepsTheAppsKey(t *testing.T) {
 	// the app's key.
 	c, e = coreAt(t, asksForProof(), sock)
 	sess, old := session(t)
-	pub, changed, err = c.deviceKey(e, sess)
+	pub, changed, err = c.deviceKey(e, docOf(c, e), sess)
 	if err != nil || changed || sess.WGPrivateKey != old.Private.String() || pub != old.Public.String() {
 		t.Errorf("not held: %q changed %v err %v", pub, changed, err)
+	}
+}
+
+// deviceKey judges the document its caller's resolve returned, not whatever the
+// cache holds at that moment.
+func TestDeviceKeyUsesTheDocumentItIsGiven(t *testing.T) {
+	held, _ := wgkey.Generate()
+	fh, sock := startFakeHelper(t, hproto.Response{OK: true, PublicKey: held.Public.String()})
+	c, e := coreAt(t, protocol.Configuration{Version: 2, ServerName: "Plain", Providers: oneProvider}, sock)
+	proof := asksForProof()
+	pub, _, err := c.deviceKey(e, &proof, &tokenstore.Session{Bearer: "x"})
+	if err != nil || pub != held.Public.String() || len(fh.requests()) != 1 {
+		t.Errorf("the given document was not used: %q %v %d", pub, err, len(fh.requests()))
 	}
 }
 
@@ -185,7 +206,7 @@ func TestTheAppReportsAKeyItCannotMake(t *testing.T) {
 	c, e := coreAt(t, protocol.Configuration{Version: 2, ServerName: "Plain", Providers: oneProvider}, filepath.Join(t.TempDir(), "none.sock"))
 	c.newKey = func() (wgkey.Pair, error) { return wgkey.Pair{}, errors.New("no entropy") }
 	sess := &tokenstore.Session{Bearer: "x"}
-	if pub, changed, err := c.deviceKey(e, sess); err == nil || err.Error() != "no entropy" || pub != "" || changed || sess.WGPrivateKey != "" {
+	if pub, changed, err := c.deviceKey(e, docOf(c, e), sess); err == nil || err.Error() != "no entropy" || pub != "" || changed || sess.WGPrivateKey != "" {
 		t.Errorf("%q %v %v %q", pub, changed, err, sess.WGPrivateKey)
 	}
 }

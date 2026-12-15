@@ -225,20 +225,20 @@ func TestASendThatFailsIsReportedAsSuch(t *testing.T) {
 
 // An answer to public_key without a key is an error, never an empty key.
 func TestAnAnswerWithoutAPublicKeyIsAnError(t *testing.T) {
-	pub, err := fakeHelper(t, hproto.Response{OK: true}).PublicKey("https://s", "")
+	pub, err := fakeHelper(t, hproto.Response{OK: true}).PublicKey("https://s")
 	if err == nil || pub != "" || errors.Is(err, ErrKeyNotHeld) || !strings.Contains(err.Error(), "no public key") {
 		t.Errorf("%q %v", pub, err)
 	}
-	pub, err = fakeHelper(t, hproto.Response{OK: true, PublicKey: "KEY"}).PublicKey("https://s", "")
+	pub, err = fakeHelper(t, hproto.Response{OK: true, PublicKey: "KEY"}).PublicKey("https://s")
 	if err != nil || pub != "KEY" {
 		t.Errorf("%q %v", pub, err)
 	}
 	// A refusal that is not "not held" is another error.
-	_, err = fakeHelper(t, hproto.Response{Error: "boom"}).PublicKey("https://s", "")
+	_, err = fakeHelper(t, hproto.Response{Error: "boom"}).PublicKey("https://s")
 	if err == nil || errors.Is(err, ErrKeyNotHeld) {
 		t.Errorf("%v", err)
 	}
-	_, err = fakeHelper(t, hproto.Response{ErrorCode: hproto.ErrKeyNotHeld, Error: "no"}).PublicKey("https://s", "")
+	_, err = fakeHelper(t, hproto.Response{ErrorCode: hproto.ErrKeyNotHeld, Error: "no"}).PublicKey("https://s")
 	if !errors.Is(err, ErrKeyNotHeld) {
 		t.Errorf("%v", err)
 	}

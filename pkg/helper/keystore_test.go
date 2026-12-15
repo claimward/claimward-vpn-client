@@ -153,13 +153,14 @@ func TestForgetNamesWhatItRemoves(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(k.dir, "dir.key"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := k.forget("https://s", "u"); n != 1 || err != nil {
-		t.Errorf("one owner: %d %v", n, err)
+	// The stray file cannot be judged, so it is left AND reported.
+	if n, err := k.forget("https://s", "u"); n != 1 || err == nil || !strings.Contains(err.Error(), "stray.key") {
+		t.Errorf("one owner: %d %v (the unreadable file must be reported)", n, err)
 	}
 	if n, _ := k.forget("https://s", "u"); n != 0 {
 		t.Errorf("twice: %d", n)
 	}
-	if n, err := k.forget("https://s", ""); n != 1 || err != nil {
+	if n, err := k.forget("https://s", ""); n != 1 || err == nil {
 		t.Errorf("every owner: %d %v", n, err)
 	}
 	ents, _ := os.ReadDir(k.dir)
@@ -184,6 +185,54 @@ func TestForgetRefusesAnOverfullDirectory(t *testing.T) {
 	}
 	if _, _, err := k.readFile(k.path("https://s", "u")); err != nil {
 		t.Errorf("the key was touched: %v", err)
+	}
+}
+
+// resolve stops making keys at the size forget can still read, so a revoke can
+// always judge every file; a key already held is still given.
+func TestResolveStopsAtTheDirectoryBound(t *testing.T) {
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys")}
+	first, err := k.resolve("https://s", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < maxKeyFiles-1; i++ { // the directory now holds maxKeyFiles entries
+		if err := os.WriteFile(filepath.Join(k.dir, fmt.Sprintf("!%05d.txt", i)), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := k.resolve("https://s", "v"); err == nil {
+		t.Error("a key was made in a full directory")
+	}
+	if _, _, err := k.readFile(k.path("https://s", "v")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused key was written: %v", err)
+	}
+	if again, err := k.resolve("https://s", "u"); err != nil || again.Private != first.Private {
+		t.Errorf("a held key was refused in a full directory: %v", err)
+	}
+	if _, err := k.forget("https://s", "u"); err != nil {
+		t.Errorf("forget cannot read a directory resolve filled: %v", err)
+	}
+}
+
+// resolve makes no key for a server the helper no longer trusts, and says so;
+// a key already held is not judged by it.
+func TestResolveMakesNoKeyForAnUntrustedServer(t *testing.T) {
+	trusted := true
+	k := &keyStore{dir: filepath.Join(t.TempDir(), "keys"), trusted: func(string) bool { return trusted }}
+	held, err := k.resolve("https://s", "u")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trusted = false
+	if _, err := k.resolve("https://s", "v"); err == nil {
+		t.Error("a key was made for an untrusted server")
+	}
+	if _, _, err := k.readFile(k.path("https://s", "v")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the refused key was written: %v", err)
+	}
+	if again, err := k.resolve("https://s", "u"); err != nil || again.Private != held.Private {
+		t.Errorf("the held key: %v", err)
 	}
 }
 

@@ -78,7 +78,13 @@ type keyStore struct {
 	// open opens a key file for reading; nil is openKey. A field so that a
 	// read that fails midway can be tested.
 	open func(path string) (io.ReadCloser, error)
-	mu   sync.Mutex
+	// trusted says whether the helper still deals with server; nil means yes. It
+	// is asked under mu, just before a key is made, so that a key is not made
+	// for a server whose approval a revoke has just removed: the revoke removes
+	// the approval first and then waits for mu in forget, so either the key is
+	// made before forget (and forgotten) or trusted refuses it.
+	trusted func(server string) bool
+	mu      sync.Mutex
 }
 
 // path is the file of (server, owner): a hash, so the name carries neither
@@ -148,6 +154,12 @@ func (k *keyStore) resolve(server, owner string) (wgkey.Pair, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		return wgkey.Pair{}, fmt.Errorf("held key %s: %w (remove it to make a new one)", path, err)
 	}
+	if k.trusted != nil && !k.trusted(server) {
+		return wgkey.Pair{}, errors.New("the server is no longer approved: no key made")
+	}
+	if ents, derr := os.ReadDir(k.dir); derr == nil && len(ents) >= maxKeyFiles {
+		return wgkey.Pair{}, fmt.Errorf("%s holds %d entries, the most it keeps: no key made; remove the strays", k.dir, len(ents))
+	}
 	if pair, err = k.newPair(); err != nil {
 		return wgkey.Pair{}, fmt.Errorf("make a key: %w", err)
 	}
@@ -195,7 +207,9 @@ func (k *keyStore) write(path string, f keyFile) error {
 // forget removes the keys held for server: owner's alone, or every owner's
 // when owner is "". It says how many it removed. A directory with more than
 // maxKeyFiles entries is an error, never a silent truncation that would leave
-// keys of a revoked server behind. (A caller that is not an administrator
+// keys of a revoked server behind (resolve stops making keys at that size, so
+// forget can always read the directory). An unreadable key file is an error
+// too, whatever server it was for. (A caller that is not an administrator
 // revokes its own key alone: the other users' keys stay; see the README.)
 func (k *keyStore) forget(server, owner string) (int, error) {
 	k.mu.Lock()
@@ -218,8 +232,17 @@ func (k *keyStore) forget(server, owner string) (int, error) {
 		}
 		path := filepath.Join(k.dir, e.Name())
 		f, _, err := k.readFile(path)
-		if err != nil || f.Server != server || (owner != "" && f.Owner != owner) {
-			continue // not ours to judge: left as it is
+		if errors.Is(err, os.ErrNotExist) {
+			continue // gone since the listing
+		}
+		if err != nil {
+			// Whose it is cannot be told: it may be a revoked server's key, so
+			// it is reported, never silently left.
+			errs = append(errs, fmt.Errorf("key file %s is unreadable, so it was left: %w", e.Name(), err))
+			continue
+		}
+		if f.Server != server || (owner != "" && f.Owner != owner) {
+			continue // another server's or user's: not ours to remove
 		}
 		if err := os.Remove(path); err != nil {
 			errs = append(errs, err)

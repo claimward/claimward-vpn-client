@@ -321,11 +321,15 @@ root's memory and in a root-only file. The app asks the helper for the public ha
 directory beside the approvals file, root-only; a held key that is unreadable or not
 root's is an error, never a reason to make another). The helper always makes the key
 itself and never adopts one from a request (a `PrivateKey` sent for such a server is
-ignored). Migration: the helper writes its fresh key first, then the app erases its old
-key and saves, and the new public key is registered at the next connection; if the app
-dies before it saves, the next call finds the held key and erases again. Revoking a server
-drops its keys (a caller that is not an administrator drops its own key only; other
-users' keys stay).
+ignored; the app sends none). Migration: the helper writes its fresh key first, then the
+app erases its old key and saves, and the new public key is registered at the next
+connection; if the app dies before it saves, the next call finds the held key and erases
+again. **The migration changes the device's public key at the server**: a server that tied
+an approval to the old key needs the device approved again. Revoking a server drops its
+keys (a caller that is not an administrator drops its own key only; other users' keys
+stay), and says so in its answer when a key file could not be removed or read. The
+helper makes no key for a server whose approval a revoke just removed, and keeps at most
+4096 entries in `keys` (it refuses to make more).
 A server that does not ask for a proof keeps the old rule (the app's own key); the
 helper answers `wg_key_not_held` for it. Needs a helper with the `public_key` action: an
 older helper makes a connection to a proof-asking server fail, and the app never falls
