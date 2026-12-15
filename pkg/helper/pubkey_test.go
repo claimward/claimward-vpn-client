@@ -371,3 +371,28 @@ func TestThePublicKeyOfNothingIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A held key that cannot be used stops the connection, with the key's error:
+// the helper does not enroll with another one.
+func TestConnectStopsWhenTheHeldKeyCannotBeUsed(t *testing.T) {
+	s, v := approving(t)
+	if r := s.publicKeyAs(alice, &hproto.ConnectSpec{ServerURL: v.URL}); !r.OK {
+		t.Fatal(r.Error)
+	}
+	if err := os.WriteFile(s.keys.path(v.URL, alice.ID), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := connectSpec(t, v.URL)
+	r := s.connectAs(alice, spec)
+	if r.OK || !strings.HasPrefix(r.Error, "device key: ") {
+		t.Errorf("connect: %+v", r)
+	}
+	if n := v.count(func(v *leaseServer) int { return len(v.enrolled) }); n != 0 {
+		t.Errorf("enrolled %d times with no key", n)
+	}
+	// And a bad key in the request is refused before the server is asked.
+	spec.PrivateKey = "not base64"
+	if r := s.connectAs(alice, spec); r.OK || !strings.HasPrefix(r.Error, "private key: ") {
+		t.Errorf("bad request key: %+v", r)
+	}
+}

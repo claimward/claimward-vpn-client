@@ -99,10 +99,9 @@ func checkSecret(path string) error {
 	if err != nil {
 		return err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return nil
-	}
+	// On every unix, Stat answers a *syscall.Stat_t; a panic here is better
+	// than a secret accepted unchecked.
+	st := fi.Sys().(*syscall.Stat_t)
 	if st.Uid != rootUID || fi.Mode().Perm()&0o077 != 0 {
 		return fmt.Errorf("must be owned by root and closed to everybody else (owner %d, mode %v)", st.Uid, fi.Mode().Perm())
 	}
