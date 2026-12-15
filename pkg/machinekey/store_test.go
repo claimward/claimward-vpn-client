@@ -458,6 +458,94 @@ func TestReadBlobRefusesAFileSwappedAfterTheCheck(t *testing.T) {
 	}
 }
 
+func TestWriteBlobReportsAFailedDirectoryFlush(t *testing.T) {
+	p := keyPath(t)
+	boom := errors.New("dir flush")
+	old := syncDir
+	var got string
+	syncDir = func(d string) error { got = d; return boom }
+	defer func() { syncDir = old }()
+	if err := writeBlob(p, []byte("x")); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+	if got != filepath.Dir(p) {
+		t.Fatalf("flushed %q, want the key directory", got)
+	}
+}
+
+func TestSyncDirFlushesAnExistingDirectoryOnly(t *testing.T) {
+	calls := 0
+	old := flushDir
+	flushDir = func(*os.File) error { calls++; return nil }
+	defer func() { flushDir = old }()
+	if err := syncDir(filepath.Join(t.TempDir(), "absent")); err == nil || calls != 0 {
+		t.Fatalf("missing directory: err = %v, flushes = %d", err, calls)
+	}
+	if err := syncDir(t.TempDir()); err != nil || calls != 1 {
+		t.Fatalf("directory: err = %v, flushes = %d", err, calls)
+	}
+	boom := errors.New("flush")
+	flushDir = func(*os.File) error { return boom }
+	if err := syncDir(t.TempDir()); !errors.Is(err, boom) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSyncDirReallyFlushes(t *testing.T) {
+	if err := syncDir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOpenReportsAWinnersFileThatCannotBeRead(t *testing.T) {
+	p := keyPath(t)
+	b := &fakeBackend{}
+	b.onNew = func(*fakeKey) {
+		if err := writeBlob(p, bytes.Repeat([]byte{7}, 200)); err != nil {
+			t.Fatal(err)
+		}
+		afterLstat = func() { os.Remove(p) }
+	}
+	defer func() { afterLstat = func() {} }()
+	if _, err := openBlobStore(p, b); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v", err)
+	}
+	if b.loadCalls != 0 {
+		t.Fatal("a blob that could not be read was loaded")
+	}
+}
+
+func TestOpenUsesTheKeyOfAHelperThatWonTheRace(t *testing.T) {
+	p := keyPath(t)
+	winner := bytes.Repeat([]byte{7}, 200)
+	b := &fakeBackend{}
+	var ours *fakeKey
+	b.onNew = func(k *fakeKey) {
+		ours = k
+		// The other helper links its key while ours is being made.
+		if err := writeBlob(p, winner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, err := openBlobStore(p, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer k.Close()
+	pub, _ := k.Public()
+	want := (&fakeKey{blob: winner}).PublicKey()
+	if !bytes.Equal(pub, want) {
+		t.Fatal("the loser kept its own key instead of the winner's")
+	}
+	if ours.closed != 1 || b.loadCalls != 1 {
+		t.Fatalf("own key closed %d times, loads %d", ours.closed, b.loadCalls)
+	}
+	got, _ := os.ReadFile(p)
+	if !bytes.Equal(got, winner) {
+		t.Fatal("the winner's file was replaced")
+	}
+}
+
 func TestReadBlobMissingFileIsNotExist(t *testing.T) {
 	p := keyPath(t)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {

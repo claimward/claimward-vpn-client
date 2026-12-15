@@ -47,8 +47,11 @@ func seResult(k *keychain.SecureEnclaveKey, op string, err error) (hwKey, error)
 // seRefused reports whether err is the Security framework refusing to create a
 // key, which is how a Mac with no Secure Enclave (Intel without a T2 chip)
 // answers, as opposed to a call that did not return in time: a timeout says
-// nothing about the hardware and stays an ordinary error. Only creation is
-// mapped; a blob that was stored once proves the enclave existed.
+// nothing about the hardware and stays an ordinary error. The status code of
+// that refusal has not been observed on such a Mac, so any refusal is mapped,
+// including one on a Mac that has an enclave: both fail closed (no key is made,
+// nothing is stored) and the next start tries again. Only creation is mapped; a
+// blob that was stored once proves the enclave existed.
 func seRefused(err error) bool {
 	var ke *keychain.Error
 	return errors.As(err, &ke) && ke.Op != "secureenclave-create-timeout"

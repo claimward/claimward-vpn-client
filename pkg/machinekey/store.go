@@ -61,14 +61,7 @@ func openBlobStore(path string, b hwBackend) (Key, error) {
 	blob, err := readBlob(path)
 	switch {
 	case err == nil:
-		k, err := b.Load(blob)
-		if err != nil {
-			if errors.Is(err, ErrUnavailable) {
-				return nil, err
-			}
-			return nil, fmt.Errorf("%w: %w", ErrBlobUnusable, err)
-		}
-		return &blobStore{k: k, class: b.Class()}, nil
+		return loadBlob(blob, b)
 	case errors.Is(err, fs.ErrNotExist):
 		k, err := b.New()
 		if err != nil {
@@ -76,12 +69,32 @@ func openBlobStore(path string, b hwBackend) (Key, error) {
 		}
 		if err := writeBlob(path, k.Blob()); err != nil {
 			k.Close()
+			if errors.Is(err, fs.ErrExist) {
+				// Another helper started at the same moment and linked its key
+				// first: one machine, one key, so use theirs.
+				blob, err := readBlob(path)
+				if err != nil {
+					return nil, err
+				}
+				return loadBlob(blob, b)
+			}
 			return nil, err
 		}
 		return &blobStore{k: k, class: b.Class()}, nil
 	default:
 		return nil, err
 	}
+}
+
+func loadBlob(blob []byte, b hwBackend) (Key, error) {
+	k, err := b.Load(blob)
+	if err != nil {
+		if errors.Is(err, ErrUnavailable) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %w", ErrBlobUnusable, err)
+	}
+	return &blobStore{k: k, class: b.Class()}, nil
 }
 
 // callerUID is a seam: the user the key files must belong to.
@@ -178,5 +191,20 @@ func writeBlob(path string, blob []byte) error {
 	// Link, not rename: it fails if path exists, so two helpers that start at
 	// once cannot overwrite each other's key (one machine, one key). The
 	// deferred cleanup removes the temporary name; the link keeps the data.
-	return os.Link(name, path)
+	if err := os.Link(name, path); err != nil {
+		return err
+	}
+	// Flush the directory entry too: after a crash a missing entry would make
+	// the next start create a second key, which an administrator must approve
+	// again.
+	return syncDir(dir)
+}
+
+// syncDir is a seam: a test makes the directory flush fail.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err == nil {
+		err = errors.Join(flushDir(d), d.Close())
+	}
+	return err
 }

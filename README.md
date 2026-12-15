@@ -301,13 +301,15 @@ directory, created without replacing an existing file, so one machine has one ke
 If that file exists but the Secure Enclave refuses it or does not answer, `Open`
 returns `ErrBlobUnusable` and never makes a new key: a new key is a new machine
 identity that an administrator would have to approve again, and a timeout is not a
-verdict on the old one. A Mac without a Secure Enclave gets `ErrUnavailable`.
-The key directory must be a real directory owned by the helper's user and closed to
-group and others, and the file must be owned by it too: whoever can write there could
+verdict on the old one. A Mac without a Secure Enclave gets `ErrUnavailable`, and so
+does a Mac whose Security framework refuses to create a key (the two are not told
+apart; nothing is created or stored, and the next start tries again).
+The key directory must be a real directory owned by the helper's user and not
+writable by group or others, and the file must be owned by it too: whoever can write there could
 plant a key blob or delete the real one (which would silently become a new identity), so
-`Open` refuses it. The file is opened once and checked against what was inspected. A
-crash between creating the key and flushing the file can orphan the key; the next start
-then makes a new one, which an administrator approves again.
+`Open` refuses it. The file is opened once and checked against what was inspected. The
+file and its directory entry are flushed before `Open` returns, and a helper that loses
+a race on the first start uses the winner's key.
 The unit tests use a fake enclave; the real one is not exercised in CI.
 
 ## Tenants
