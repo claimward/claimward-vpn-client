@@ -422,17 +422,14 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 	c.mu.Lock()
 	oldServers, oldGroups := c.cfg.Servers, c.cfg.Groups
 	var run *groupRun
-	standby := false
 	if g, ok := c.groupOfURLLocked(e.URL); ok {
 		run = c.runs[g.Name]
 		dissolves := len(g.Servers)-1 < 2
-		switch {
-		case run == nil:
-		case run.active != "" && run.active != e.URL && !dissolves:
+		if run != nil && run.active != "" && run.active != e.URL && !dissolves {
 			// A standby member leaves; the active one stays connected. While
 			// the group is searching nobody is active: a connect to this
 			// member may be in flight, so the run is stopped instead.
-			standby, run = true, nil
+			run = nil
 		}
 		if run != nil {
 			delete(c.runs, g.Name)
@@ -467,9 +464,9 @@ func (c *Core) RemoveServer(ctx context.Context, server string) error {
 	if run != nil {
 		c.waitRun(run)
 	}
-	if !standby {
-		_ = c.disconnectURL(e.URL)
-	}
+	// Whatever tunnel the removed server holds goes down, a standby member's
+	// included: it has no row any more, so nothing else would end it.
+	_ = c.disconnectURL(e.URL)
 	return nil
 }
 

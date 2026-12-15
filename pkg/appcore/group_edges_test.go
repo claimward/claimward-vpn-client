@@ -238,6 +238,16 @@ func TestHealthJudgesTheTunnelAndTheHelper(t *testing.T) {
 	}
 }
 
+// A helper that cannot be asked holds no member: the group is made and
+// connecting it adopts nothing.
+func TestAnUnreachableHelperHoldsNoMember(t *testing.T) {
+	dead := New(&Config{SocketPath: "/nonexistent/h.sock"})
+	g := Group{Name: "g", Servers: []string{"https://a.example", "https://b.example"}}
+	if h := dead.heldMembers(g); len(h) != 0 {
+		t.Errorf("an unreachable helper holds %v", h)
+	}
+}
+
 // A group name carries no control, C1 or bidi-format character.
 func TestAGroupNameRefusesInvisibleCharacters(t *testing.T) {
 	for _, n := range []string{"a\u0085b", "a‮b", "a\x00b", "a​b"} {

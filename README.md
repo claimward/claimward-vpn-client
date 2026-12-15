@@ -388,6 +388,12 @@ servers (a server is in at most one group). Connecting any member (`Connect`,
 or `ConnectGroup(name)`) keeps **one** tunnel, through the first member that
 answers; when it stops answering, the client enrolls on the next.
 
+- **Never two tunnels.** A server connected on its own cannot join a group
+  (`AddGroup` refuses: disconnect it first). A tunnel a member already holds
+  when the group is connected (the app restarted under it) is adopted: the
+  first held member in priority order carries the group, the others come down.
+  Removing a server always takes down the tunnel it holds.
+
 - **Approval is per member.** Each member goes through the same helper check
   as a server connected alone (pre-approved or approved by the OS); a member
   that is not approved is skipped with its error and is never asked to

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -350,6 +351,122 @@ func TestRemovingAMemberPrunesTheGroup(t *testing.T) {
 	}
 	if _, ok := c.groupOfServer(a.URL); ok {
 		t.Error("the last server is still in a group")
+	}
+}
+
+// tunnelSet is the servers whose tunnel the helper holds, sorted.
+func tunnelSet(t *testing.T, c *Core) []string {
+	t.Helper()
+	r, err := c.helper.Status()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, tn := range r.Tunnels {
+		out = append(out, tn.ServerURL)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// ungrouped is a world of servers, tenants chosen, no group yet.
+func ungrouped(t *testing.T, c *Core, servers ...*vpnServer) {
+	t.Helper()
+	for _, v := range servers {
+		_, _ = c.Tenants(context.Background(), v.URL)
+		_ = c.SetTenant(v.URL, "hpc")
+	}
+	c.gt = fast
+	old := stopWait
+	stopWait = time.Second
+	t.Cleanup(func() { stopWait = old })
+	t.Cleanup(func() { c.DisconnectAll(context.Background()) })
+}
+
+// A server connected on its own cannot join a group: the group would hold two
+// tunnels. Once it is disconnected the group can be made.
+func TestAConnectedServerCannotJoinAGroup(t *testing.T) {
+	var asked []string
+	a, b := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked)
+	c := worldOf(t, a, b)
+	ungrouped(t, c, a, b)
+	ctx := context.Background()
+	if err := c.Connect(ctx, b.URL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AddGroup("campus", a.URL, b.URL); !errors.Is(err, ErrMemberConnected) {
+		t.Fatalf("got %v, want ErrMemberConnected", err)
+	}
+	if gs := c.Status().Groups; len(gs) != 0 {
+		t.Fatalf("the refused group was made: %+v", gs)
+	}
+	if err := c.Disconnect(ctx, b.URL); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.AddGroup("campus", a.URL, b.URL); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Tunnels members already hold when the group is connected (the app restarted
+// under them) are adopted: the first in priority order is the group's active
+// one, the others come down. The set of tunnels is exactly that one.
+func TestConnectingAGroupAdoptsAHeldTunnelAndDropsTheOthers(t *testing.T) {
+	var asked []string
+	a, b, d := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked), newVPNServer(t, "Annex", false, &asked)
+	c := worldOf(t, a, b, d)
+	groupWorld(t, c, a, b, d)
+	ctx := context.Background()
+	// Below the group API, as a tunnel left from before the group existed.
+	for _, u := range []string{b.URL, d.URL} {
+		if err := c.connect(ctx, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := c.ConnectGroup(ctx, "campus"); err != nil {
+		t.Fatal(err)
+	}
+	if g := groupOf(t, c); g.Active != b.URL || g.State != "connected" {
+		t.Fatalf("%+v", g)
+	}
+	if got := tunnelSet(t, c); !slices.Equal(got, []string{b.URL}) {
+		t.Fatalf("tunnels %v, want only %s", got, b.URL)
+	}
+	// The adopted tunnel is the group's: disconnecting the group ends it.
+	if err := c.DisconnectGroup(ctx, "campus"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tunnelSet(t, c); len(got) != 0 {
+		t.Fatalf("tunnels left: %v", got)
+	}
+}
+
+// Removing a standby member takes down the tunnel it holds, if any: the
+// active member's tunnel stays, and no tunnel is left without a row.
+func TestRemovingAStandbyMemberTakesItsTunnelDown(t *testing.T) {
+	var asked []string
+	a, b, d := newVPNServer(t, "Campus", false, &asked), newVPNServer(t, "Lab", false, &asked), newVPNServer(t, "Annex", false, &asked)
+	c := worldOf(t, a, b, d)
+	groupWorld(t, c, a, b, d)
+	ctx := context.Background()
+	if err := c.ConnectGroup(ctx, "campus"); err != nil {
+		t.Fatal(err)
+	}
+	// A standby member that holds a tunnel all the same.
+	if err := c.connect(ctx, b.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got := tunnelSet(t, c); !slices.Equal(got, []string{a.URL, b.URL}) {
+		t.Fatalf("setup: tunnels %v", got)
+	}
+	if err := c.RemoveServer(ctx, b.URL); err != nil {
+		t.Fatal(err)
+	}
+	if got := tunnelSet(t, c); !slices.Equal(got, []string{a.URL}) {
+		t.Fatalf("tunnels %v, want only the active %s", got, a.URL)
+	}
+	if g := groupOf(t, c); g.Active != a.URL || len(g.Servers) != 2 {
+		t.Fatalf("%+v", g)
 	}
 }
 

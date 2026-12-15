@@ -56,6 +56,30 @@ type Group struct {
 // ErrUnknownGroup is a call naming a group that is not configured.
 var ErrUnknownGroup = errors.New("not a group you made")
 
+// ErrMemberConnected refuses a group made of a server that holds a tunnel on
+// its own: the group would then hold two, and nothing would supervise the
+// second. Disconnect the server first.
+var ErrMemberConnected = errors.New("a server of the group is connected on its own: disconnect it first")
+
+// heldMembers are the servers of g whose tunnel the helper holds, in priority
+// order. A helper that cannot be asked reports none.
+func (c *Core) heldMembers(g Group) []string {
+	c.mu.Lock()
+	helper := c.helper
+	c.mu.Unlock()
+	r, err := helper.Status()
+	if err != nil {
+		return nil
+	}
+	var held []string
+	for _, u := range g.Servers {
+		if slices.ContainsFunc(r.Tunnels, func(t hproto.Tunnel) bool { return t.ServerURL == u }) {
+			held = append(held, u)
+		}
+	}
+	return held
+}
+
 // maxGroupName bounds a group's name, in runes.
 const maxGroupName = 64
 
@@ -200,6 +224,9 @@ func (c *Core) AddGroup(name string, servers ...string) (Group, error) {
 		}
 		g.Servers = append(g.Servers, canon)
 	}
+	if len(c.heldMembers(g)) > 0 {
+		return Group{}, ErrMemberConnected
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	old := c.cfg.Groups
@@ -336,11 +363,10 @@ func (c *Core) LoginGroup(ctx context.Context, name, providerID string) error {
 
 // ConnectGroup connects the group through its first usable member and keeps it
 // connected: see the package's group policy. It returns nil once a member is
-// connected, but also when the group is already running (a second call) or is
-// still searching in the background: read Status for the state. When none can
-// be connected, it returns why; if any failure is one a retry may change (a
-// server not answering) the group keeps trying in the background with a
-// backoff -- Status says "searching" -- until DisconnectGroup.
+// connected, and also when the group is already running (a second call). When
+// no member can be connected it returns why; if any failure is one a retry may
+// change (a server not answering) the group keeps trying in the background
+// with a backoff -- Status says "searching" -- until DisconnectGroup.
 func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	rctx, cancel := context.WithCancel(context.Background())
 	run := &groupRun{name: name, cancel: cancel, done: make(chan struct{}), members: map[string]string{}}
@@ -373,11 +399,30 @@ func (c *Core) ConnectGroup(ctx context.Context, name string) error {
 	c.logf("group %s: connecting…", name)
 	// The first pass ends when the caller gives up or when DisconnectGroup
 	// cancels the run, whichever comes first.
-	pctx, pcancel := context.WithCancel(ctx)
-	stop := context.AfterFunc(rctx, pcancel)
-	ok, retry, perr := c.pass(pctx, g, run, "")
-	stop()
-	pcancel()
+	//
+	// A tunnel a member already holds (the app restarted under it, or it was
+	// connected before the group existed) is adopted as the group's: the first
+	// held member in priority order stays, any other is taken down, so the
+	// group never holds two.
+	var ok, retry bool
+	var perr error
+	if held := c.heldMembers(g); len(held) > 0 {
+		for _, u := range held[1:] {
+			_ = c.disconnectURL(u)
+		}
+		c.mu.Lock()
+		run.members[held[0]], run.active = "", held[0]
+		c.owner[held[0]] = run
+		c.mu.Unlock()
+		c.logf("group %s: adopted the tunnel of %s", name, held[0])
+		ok = true
+	} else {
+		pctx, pcancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(rctx, pcancel)
+		ok, retry, perr = c.pass(pctx, g, run, "")
+		stop()
+		pcancel()
+	}
 	if c.gt.afterFirst != nil {
 		c.gt.afterFirst()
 	}
