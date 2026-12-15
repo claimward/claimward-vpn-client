@@ -27,8 +27,11 @@ func plainServer(t *testing.T, status int, body string) *Client {
 func TestDoRefusesWhatItCannotSendOrRead(t *testing.T) {
 	ctx := context.Background()
 
-	if err := New("http://127.0.0.1:1").do(ctx, "POST", "/x", "", make(chan int), nil); err == nil {
-		t.Error("an unmarshalable body was sent")
+	var reached bool
+	live := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { reached = true }))
+	defer live.Close()
+	if err := New(live.URL).do(ctx, "POST", "/x", "", make(chan int), nil); err == nil || reached {
+		t.Errorf("an unmarshalable body was sent (reached=%v, err=%v)", reached, err)
 	}
 	if err := New("http://[::1").do(ctx, "GET", "/x", "", nil, nil); err == nil || !strings.Contains(err.Error(), "parse") {
 		t.Errorf("a malformed base URL: %v", err)
