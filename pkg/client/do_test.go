@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -29,13 +30,14 @@ func TestDoRefusesWhatItCannotSendOrRead(t *testing.T) {
 	if err := New("http://127.0.0.1:1").do(ctx, "POST", "/x", "", make(chan int), nil); err == nil {
 		t.Error("an unmarshalable body was sent")
 	}
-	if err := New("http://[::1").do(ctx, "GET", "/x", "", nil, nil); err == nil {
-		t.Error("a malformed base URL was used")
+	if err := New("http://[::1").do(ctx, "GET", "/x", "", nil, nil); err == nil || !strings.Contains(err.Error(), "parse") {
+		t.Errorf("a malformed base URL: %v", err)
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	srv.Close()
-	if err := New(srv.URL).do(ctx, "GET", "/x", "", nil, nil); err == nil {
-		t.Error("a refused connection was not an error")
+	var ue *url.Error
+	if err := New(srv.URL).do(ctx, "GET", "/x", "", nil, nil); !errors.As(err, &ue) {
+		t.Errorf("a refused connection: %v", err)
 	}
 	var out map[string]any
 	if err := plainServer(t, 200, "not json").do(ctx, "GET", "/x", "", nil, &out); err == nil || !strings.Contains(err.Error(), "decode response") {
@@ -96,6 +98,17 @@ func TestEveryCallReturnsTheServersRefusal(t *testing.T) {
 	}
 }
 
+func TestTunnelConfigRefusesABadServerKey(t *testing.T) {
+	pair, err := wgkey.Generate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = TunnelConfig(&protocol.EnrollResponse{ServerPublicKey: "not a key"}, pair.Private)
+	if err == nil || !strings.Contains(err.Error(), "parse server public key") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 type failingKey struct {
 	*testKey
 	pubErr, signErr error
@@ -133,8 +146,8 @@ func TestEnrollWithProofSendsNothingWhenItCannotProve(t *testing.T) {
 	// A plain-http base URL cannot be a proof's htu.
 	c := New("http://example.invalid")
 	c.Device = newTestKey(t)
-	if _, err := c.Enroll(context.Background(), "t", pair.Public, protocol.DeviceInfo{}, ""); err == nil {
-		t.Error("enrolled with a proof for an http URL")
+	if _, err := c.Enroll(context.Background(), "t", pair.Public, protocol.DeviceInfo{}, ""); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Errorf("a proof for an http URL: %v", err)
 	}
 	if len(ps.proofs) != 0 {
 		t.Fatalf("%d request(s) reached the server", len(ps.proofs))

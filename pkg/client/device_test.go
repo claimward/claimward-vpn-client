@@ -265,8 +265,14 @@ func TestEnrollRetriesOnceWhenACachedNonceIsStale(t *testing.T) {
 
 func TestEnrollWithoutADeviceKeySendsNoProof(t *testing.T) {
 	ps := newProofServer(t, func(_ int, _ *deviceproof.Proof, w http.ResponseWriter) { ok(w, "") })
-	if err := enroll(t, ps.client(nil)); err != nil {
+	c := ps.client(nil)
+	pair, err := wgkey.Generate()
+	if err != nil {
 		t.Fatal(err)
+	}
+	resp, err := c.Enroll(context.Background(), "t", pair.Public, protocol.DeviceInfo{}, "")
+	if err != nil || resp == nil || resp.AssignedIP != "10.0.0.2/32" {
+		t.Fatalf("resp = %+v, err = %v", resp, err)
 	}
 	if ps.raw[0] != "" {
 		t.Fatalf("proof sent without a device key: %q", ps.raw[0])
