@@ -105,9 +105,10 @@ func FuzzParseKeyFile(f *testing.F) {
 // The file name is a hash of server and owner: neither can reach outside the
 // directory, and ("a","bc") is not ("ab","c").
 func TestKeyFileNamesAreHashes(t *testing.T) {
-	k := &keyStore{dir: "/keys"}
+	dir := filepath.FromSlash("/keys")
+	k := &keyStore{dir: dir}
 	p := k.path("../../etc/passwd", "../x")
-	if filepath.Dir(p) != "/keys" || !strings.HasSuffix(p, ".key") || strings.Contains(filepath.Base(p), "..") {
+	if filepath.Dir(p) != dir || !strings.HasSuffix(p, ".key") || strings.Contains(filepath.Base(p), "..") {
 		t.Errorf("path %q", p)
 	}
 	if k.path("a", "bc") == k.path("ab", "c") || k.path("a", "b") == k.path("a", "c") || k.path("a", "b") != k.path("a", "b") {
@@ -247,6 +248,21 @@ func TestResolveRefusesAFileItCouldNotReadBack(t *testing.T) {
 	}
 	if _, err := k.forget(url(lo), "u"); err != nil {
 		t.Errorf("forget: %v", err)
+	}
+}
+
+// An absent key directory holds nothing; a plain file standing as the
+// directory is an error that names it (Windows lists a file as "not found").
+func TestForgetTellsAnAbsentDirectoryFromAFile(t *testing.T) {
+	if n, err := (&keyStore{dir: filepath.Join(t.TempDir(), "none")}).forget("https://s", ""); n != 0 || err != nil {
+		t.Errorf("an absent directory: %d %v", n, err)
+	}
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (&keyStore{dir: file}).forget("https://s", ""); err == nil || !strings.Contains(err.Error(), "not judged") {
+		t.Errorf("a file standing as the directory: %v", err)
 	}
 }
 

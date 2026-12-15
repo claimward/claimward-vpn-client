@@ -220,6 +220,12 @@ func (k *keyStore) write(path string, f keyFile) error {
 func (k *keyStore) forget(server, owner string) (int, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	// A plain file standing as the directory is an error, not "nothing held":
+	// Windows lists it as "not found", which the check below would read as
+	// an absent directory.
+	if fi, serr := os.Stat(k.dir); serr == nil && !fi.IsDir() {
+		return 0, fmt.Errorf("%s is not a directory: the keys it should hold were not judged", k.dir)
+	}
 	ents, err := os.ReadDir(k.dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, nil

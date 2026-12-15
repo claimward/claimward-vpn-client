@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -78,10 +79,15 @@ func TestTheHelperHoldsTheKeyOfAServerThatAsksForAProof(t *testing.T) {
 	if bf := held(t, s, v.URL, bob.ID); bf.PrivateKey == f.PrivateKey || bf.Owner != bob.ID {
 		t.Errorf("bob's file: %+v", bf)
 	}
-	if st, err := os.Stat(s.keys.dir); err != nil || st.Mode().Perm() != 0o700 {
+	// Windows has no permission bits: the directory's DACL protects the files.
+	wantDir, wantFile := os.FileMode(0o700), os.FileMode(0o600)
+	if runtime.GOOS == "windows" {
+		wantDir, wantFile = 0o777, 0o666
+	}
+	if st, err := os.Stat(s.keys.dir); err != nil || st.Mode().Perm() != wantDir {
 		t.Errorf("key directory: %v %v", st, err)
 	}
-	if st, err := os.Stat(s.keys.path(v.URL, alice.ID)); err != nil || st.Mode().Perm() != 0o600 {
+	if st, err := os.Stat(s.keys.path(v.URL, alice.ID)); err != nil || st.Mode().Perm() != wantFile {
 		t.Errorf("key file: %v %v", st, err)
 	}
 	if left, _ := filepath.Glob(filepath.Join(s.keys.dir, "*.tmp")); len(left) != 0 {
