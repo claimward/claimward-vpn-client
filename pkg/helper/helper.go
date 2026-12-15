@@ -62,6 +62,9 @@ type Config struct {
 	// Approvals is the file the approved servers are kept in. Empty:
 	// DefaultApprovalsPath.
 	Approvals string `json:"approvals,omitempty"`
+	// Keys is the directory the WireGuard keys of servers that ask for a device
+	// proof are kept in (design 7.6). Empty: DefaultKeysDir.
+	Keys string `json:"keys,omitempty"`
 	// Group may use the socket beside root (unix). Empty: the platform's
 	// default (DefaultGroup).
 	Group string `json:"group,omitempty"`
@@ -97,6 +100,9 @@ func LoadConfig(path string) (*Config, error) {
 	if c.Approvals == "" {
 		c.Approvals = DefaultApprovalsPath
 	}
+	if c.Keys == "" {
+		c.Keys = DefaultKeysDir
+	}
 	return &c, nil
 }
 
@@ -130,7 +136,9 @@ type Server struct {
 	retryAfter time.Duration
 
 	approvals *approvals
-	authz     Authorizer
+	// keys holds the WireGuard keys of servers that ask for a device proof.
+	keys  *keyStore
+	authz Authorizer
 	// approving is held while the system's consent is being asked for: one
 	// prompt at a time, so a process cannot flood the person with them.
 	approving sync.Mutex
@@ -210,9 +218,13 @@ func New(cfg Config, os, platform string, log *slog.Logger) *Server {
 	if cfg.Approvals == "" {
 		cfg.Approvals = DefaultApprovalsPath
 	}
-	return &Server{
+	if cfg.Keys == "" {
+		cfg.Keys = DefaultKeysDir
+	}
+	s := &Server{
 		cfg: cfg, os: os, platform: platform, log: log,
 		approvals: &approvals{path: cfg.Approvals, verify: checkOwner},
+		keys:      &keyStore{dir: cfg.Keys, verify: checkSecret},
 		authz:     DefaultAuthorizer(),
 		up: func(c wgtun.Config) (Tunnel, error) {
 			t, err := wgtun.Up(c)
@@ -231,6 +243,19 @@ func New(cfg Config, os, platform string, log *slog.Logger) *Server {
 		errOwners:     map[string]string{},
 		peers:         DefaultPeerSource,
 	}
+	s.keys.trusted = s.stillTrusted
+	return s
+}
+
+// stillTrusted says whether the helper deals with server (a canonical URL): the
+// administrator names it, or it is approved. A failure to read the approvals is
+// no.
+func (s *Server) stillTrusted(server string) bool {
+	if s.adminServer(server) {
+		return true
+	}
+	_, ok, err := s.approvals.lookup(server)
+	return err == nil && ok
 }
 
 // UseTunnels replaces how a tunnel is brought up (wgtun.Up by default): for
@@ -343,6 +368,8 @@ func (s *Server) handle(conn net.Conn, elevated bool) {
 		// Asking the person takes as long as the person does.
 		_ = conn.SetDeadline(time.Now().Add(approveTimeout + 30*time.Second))
 		reply(conn, s.approve(conn, elevated, req.Connect))
+	case hproto.ActionPublicKey:
+		reply(conn, s.publicKeyAs(peer, req.Connect))
 	case hproto.ActionRevoke:
 		reply(conn, s.revokeAs(peer, req.Connect))
 	case hproto.ActionApproved:
@@ -488,9 +515,12 @@ func (s *Server) enrollAs(p Peer, spec *hproto.ConnectSpec, gen uint64, member *
 	if err := checkSpec(spec); err != nil {
 		return hproto.Response{Error: err.Error()}
 	}
-	pair, err := wgkey.ParsePrivate(spec.PrivateKey)
-	if err != nil {
-		return hproto.Response{Error: "private key: " + err.Error()}
+	var pair wgkey.Pair
+	if spec.PrivateKey != "" {
+		var err error
+		if pair, err = wgkey.ParsePrivate(spec.PrivateKey); err != nil {
+			return hproto.Response{Error: "private key: " + err.Error()}
+		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), s.enrollTimeout)
 	defer cancel()
@@ -503,6 +533,24 @@ func (s *Server) enrollAs(p Peer, spec *hproto.ConnectSpec, gen uint64, member *
 	if fail != nil {
 		return *fail
 	}
+	if doc != nil && doc.DeviceApproval.AsksForProof() {
+		// ⛔ A server that asks for a device proof gets the key the helper
+		// holds (design 7.6); the one in the request, if any, is ignored.
+		var err error
+		if pair, err = s.keys.resolve(server, p.ID); err != nil {
+			return hproto.Response{Error: "device key: " + err.Error()}
+		}
+		if spec.PrivateKey != "" && spec.PrivateKey != pair.Private.String() {
+			// the app and the helper disagree about who holds the key
+			s.log.Warn("connect spec carries a key other than the held one; ignored", "server", server)
+		}
+		held := *spec
+		held.PrivateKey = pair.Private.String() // the session renews with it, in this process's memory
+		spec = &held
+	} else if spec.PrivateKey == "" {
+		return hproto.Response{Error: "private key: missing"}
+	}
+	var err error
 
 	if member == nil {
 		member = &exclusive.Member{URL: server, Name: doc.ServerName, Exclusive: doc.Exclusive}

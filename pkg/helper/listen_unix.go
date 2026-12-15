@@ -91,5 +91,22 @@ func checkOwner(path string) error {
 	return nil
 }
 
+// checkSecret refuses a file or directory that holds a secret (the WireGuard
+// keys the helper keeps) unless root owns it and nobody else has any access
+// to it: owner root, no group or world bit.
+func checkSecret(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	// On every unix, Stat answers a *syscall.Stat_t; a panic here is better
+	// than a secret accepted unchecked.
+	st := fi.Sys().(*syscall.Stat_t)
+	if st.Uid != rootUID || fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("must be owned by root and closed to everybody else (owner %d, mode %v)", st.Uid, fi.Mode().Perm())
+	}
+	return nil
+}
+
 // rootUID is 0; a variable so that tests run by a person can stand in for it.
 var rootUID uint32 = 0

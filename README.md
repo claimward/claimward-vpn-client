@@ -312,6 +312,31 @@ file and its directory entry are flushed before `Open` returns, and a helper tha
 a race on the first start uses the winner's key.
 The unit tests use a fake enclave; the real one is not exercised in CI.
 
+For such a server the WireGuard private key is made and held by the root helper, not
+by the app (design 7.6): malware running as the person cannot copy a key that lives in
+root's memory and in a root-only file. The app asks the helper for the public half
+(`public_key` action, `helperclient.PublicKey`); no response carries the private key, and
+`ConnectSpec.PrivateKey` is empty for these servers. The key is per server and per user
+(one user cannot ask for or replace another's) and is kept in `keys` (default: a `keys`
+directory beside the approvals file, root-only; a held key that is unreadable or not
+root's is an error, never a reason to make another). The helper always makes the key
+itself and never adopts one from a request (a `PrivateKey` sent for such a server is
+ignored; the app sends none). Migration: the helper writes its fresh key first, then the
+app erases its old key and saves, and the new public key is registered at the next
+connection; if the app dies before it saves, the next call finds the held key and erases
+again. **The migration changes the device's public key at the server**: a server that tied
+an approval to the old key needs the device approved again. Revoking a server drops its
+keys (a caller that is not an administrator drops its own key only; other users' keys
+stay), and says so in its answer when a key file could not be removed or read. The
+helper makes no key for a server whose approval a revoke just removed, and keeps at most
+4096 entries in `keys` (it refuses to make more).
+A server that does not ask for a proof keeps the old rule (the app's own key); the
+helper answers `wg_key_not_held` for it. Needs a helper with the `public_key` action: an
+older helper makes a connection to a proof-asking server fail, and the app never falls
+back to a key of its own there. On Windows the key file's protection is the
+inherited, protected DACL of the directory; it is not read. This release does not yet
+make the helper send the device proof when it enrolls.
+
 `client.Client.Device` (a `client.DeviceKey`, which `machinekey.Key` satisfies) makes
 `Enroll` carry the proof. A client that holds no nonce yet sends a bootstrap proof
 (`deviceproof.BuildBootstrap`: no `nonce` claim, signed like any other) on that first
@@ -429,7 +454,7 @@ answers; when it stops answering, the client enrolls on the next.
 - The file stays version 2; a client older than v0.13.0 ignores `groups` and
   drops it when it rewrites the file.
 
-The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `group` (default
+The helper's own `helper.json` takes `servers` (optional pre-approval), `approvals` (the approved-servers file), `keys` (the directory of held WireGuard keys), `group` (default
 `admin` on macOS, `claimward` on Linux, `Claimward Users` on Windows) and
 `socket`.
 

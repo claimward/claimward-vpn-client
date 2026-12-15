@@ -45,8 +45,8 @@ func session(t *testing.T) (*tokenstore.Session, wgkey.Pair) {
 }
 
 func TestAPlainProviderEnrollsWithTheSessionsToken(t *testing.T) {
-	sess, _ := session(t)
-	bearer, changed, err := bearerFor(context.Background(), plain{}, sess, "laptop")
+	sess, pair := session(t)
+	bearer, changed, err := bearerFor(context.Background(), plain{}, sess, pair.Public.String(), "laptop")
 	if err != nil || bearer != "registry-token" || changed {
 		t.Errorf("bearer %q, changed %v, err %v", bearer, changed, err)
 	}
@@ -57,7 +57,7 @@ func TestAPlainProviderEnrollsWithTheSessionsToken(t *testing.T) {
 func TestGoAuthnRegistersThePublicKeyFirst(t *testing.T) {
 	sess, pair := session(t)
 	r := &registrar{}
-	bearer, changed, err := bearerFor(context.Background(), r, sess, "laptop")
+	bearer, changed, err := bearerFor(context.Background(), r, sess, pair.Public.String(), "laptop")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,14 +72,16 @@ func TestGoAuthnRegistersThePublicKeyFirst(t *testing.T) {
 	}
 
 	// A refusal stops the connection, and the session is left as it was.
-	sess2, _ := session(t)
-	if _, changed, err := bearerFor(context.Background(), &registrar{err: errors.New("this key is registered to somebody else")}, sess2, "laptop"); err == nil || changed || sess2.RefreshToken != "first" {
+	sess2, pair2 := session(t)
+	if _, changed, err := bearerFor(context.Background(), &registrar{err: errors.New("this key is registered to somebody else")}, sess2, pair2.Public.String(), "laptop"); err == nil || changed || sess2.RefreshToken != "first" {
 		t.Errorf("a refusal: changed %v, err %v, refresh %q", changed, err, sess2.RefreshToken)
 	}
-	// A session whose device key is not one.
+	// A session whose device key is not one is refused before anything is
+	// registered (deviceKey, which is what hands bearerFor the public key).
 	bad := &tokenstore.Session{Bearer: "x", WGPrivateKey: "not a key"}
-	if _, _, err := bearerFor(context.Background(), &registrar{}, bad, "laptop"); err == nil {
-		t.Error("a broken device key was registered")
+	c := &Core{}
+	if _, _, err := c.deviceKey(ServerEntry{URL: "https://vpn.example"}, nil, bad); err == nil {
+		t.Error("a broken device key was accepted")
 	}
 }
 
