@@ -91,7 +91,7 @@ func TestParseKeyFileRefusesNonCanonicalBase64(t *testing.T) {
 	}
 	for name, key := range map[string]string{
 		"trailing bits": "GEvGFA+vS/NYHD79vHPpNYLCVcLMIDHGexmBJcBjuk1=",
-		"unpadded":      "GEvGFA+vS/NYHD79vHPpNYLCVcLMIDHGexmBJcBjuk0",
+		"newline":       "GEvGFA+vS/NYHD79vHPpNYLCV\ncLMIDHGexmBJcBjuk0=",
 	} {
 		bad := good
 		bad.PrivateKey = key
