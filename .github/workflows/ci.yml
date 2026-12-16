@@ -151,7 +151,7 @@ jobs:
       - run: CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go vet ./pkg/helper
       - run: CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go test -c -o pkg/helper/helper.test ./pkg/helper
       - name: Peer tests in a FreeBSD VM (a skip is a failure here)
-        uses: vmactions/freebsd-vm@v1.6.0
+        uses: vmactions/freebsd-vm@v1.6.1
         with:
           release: '14.3'
           usesh: true
