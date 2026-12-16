@@ -382,7 +382,7 @@ logo) is read at run time from the server's
     {"url": "https://vpn.example.org", "provider": "uni"},
     {"url": "https://lab.example.org"}
   ],
-  "socket_path": "/var/run/claimward-helper.sock"
+  "socket_path": "/var/db/claimward-helper/helper.sock"
 }
 ```
 
@@ -392,7 +392,20 @@ logo) is read at run time from the server's
 | `servers[].url` | `https://` only (`http://` is accepted for a loopback address, for development); must also be listed in the helper's `servers`, which follow the same rule |
 | `servers[].provider` | optional: the provider id chosen from the server's document; asked for when the server offers several |
 | `groups[]` | optional failover groups: `{"name": "campus", "servers": ["https://a.example", "https://b.example"]}`, members being URLs of `servers`, in priority order (see below) |
-| `socket_path` | optional; default `/var/run/claimward-helper.sock`, `C:\ProgramData\Claimward\helper.sock` on Windows. Override: `CLAIMWARD_HELPER_SOCKET` |
+| `socket_path` | optional; default `/var/db/claimward-helper/helper.sock` on macOS, `/var/run/claimward-helper.sock` on Linux and the BSDs, `C:\ProgramData\Claimward\helper.sock` on Windows. Override: `CLAIMWARD_HELPER_SOCKET` |
+
+**macOS note (v0.17.0).** A stock Mac's `/var/run` is `root:daemon drwxrwxr-x`
+without the sticky bit, so a member of group `daemon` could swap the socket (and
+steal the app's bearer token); the helper refuses to listen in a directory
+somebody other than root can write, and v0.16.0 therefore could not start on
+any stock Mac. The macOS default is now `/var/db/claimward-helper/helper.sock`
+(`/var/db` is `root:wheel 0755`, so nobody but root can swap a directory made in
+it). The helper creates the directory itself (0755, root:wheel) and refuses, with
+a message naming it, one that is a symlink, not a directory, not owned by root or
+writable by group or others. An overridden path (`socket_path`,
+`CLAIMWARD_HELPER_SOCKET`) is never created for you, only checked: its directory
+must be root's alone. App and helper must be the same version, since they
+share the default.
 
 `CLAIMWARD_HELPER_SOCKET` is the only environment override; the v0.9 variables
 (`CLAIMWARD_SERVER`, `CLAIMWARD_AUTH_PROVIDER`, `CLAIMWARD_GITHUB_CLIENT_ID`,
