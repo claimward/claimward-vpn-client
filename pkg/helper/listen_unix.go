@@ -12,8 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"syscall"
-
-	"github.com/claimward/claimward-vpn-client/pkg/hproto"
 )
 
 // DefaultGroup may use the socket beside root: on macOS the administrators
@@ -35,7 +33,7 @@ func Listen(path, group string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if dir := filepath.Dir(path); hproto.ManagedSocketDir != "" && dir == hproto.ManagedSocketDir {
+	if dir := filepath.Dir(path); managedSocketDir != "" && dir == managedSocketDir {
 		// The default directory of a platform whose run directory is not
 		// root's alone (macOS): made here, since nothing else makes it.
 		if err := ensureSocketDir(dir); err != nil {

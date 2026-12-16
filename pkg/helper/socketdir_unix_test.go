@@ -3,8 +3,11 @@
 package helper
 
 import (
+	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -121,8 +124,101 @@ func TestEnsureSocketDirRefusesWrongOwner(t *testing.T) {
 
 func TestEnsureSocketDirParentMissing(t *testing.T) {
 	standInForRoot(t)
-	if err := ensureSocketDir(filepath.Join(t.TempDir(), "a", "b")); err == nil {
-		t.Fatal("made a directory under a missing parent")
+	err := ensureSocketDir(filepath.Join(t.TempDir(), "a", "b"))
+	if err == nil || !strings.Contains(err.Error(), "creating") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnsureSocketDirUnreadablePath(t *testing.T) {
+	standInForRoot(t)
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	err := ensureSocketDir(filepath.Join(file, "run")) // a file in the middle: ENOTDIR, neither absent nor ours
+	if !errors.Is(err, syscall.ENOTDIR) || !strings.Contains(err.Error(), "examining") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnsureSocketDirCannotMakeItRoots(t *testing.T) {
+	standInForRoot(t)
+	rootUID++ // a person who is not root cannot give a directory away
+	if os.Getuid() == 0 {
+		t.Skip("root can chown to anybody")
+	}
+	dir := filepath.Join(t.TempDir(), "run")
+	err := ensureSocketDir(dir)
+	if err == nil || !strings.Contains(err.Error(), "making") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestEnsureSocketDirSyscallFailures(t *testing.T) {
+	standInForRoot(t)
+	boom := errors.New("boom")
+	t.Run("fchmod", func(t *testing.T) {
+		old := fchmod
+		fchmod = func(int, uint32) error { return boom }
+		defer func() { fchmod = old }()
+		err := ensureSocketDir(filepath.Join(t.TempDir(), "run"))
+		if !errors.Is(err, boom) || !strings.Contains(err.Error(), "mode") {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("fstat", func(t *testing.T) {
+		old := fstat
+		fstat = func(int, *syscall.Stat_t) error { return boom }
+		defer func() { fstat = old }()
+		err := ensureSocketDir(t.TempDir())
+		if !errors.Is(err, boom) {
+			t.Fatalf("got %v", err)
+		}
+	})
+}
+
+func groupOfThisProcess(t *testing.T) string {
+	t.Helper()
+	g, err := user.LookupGroupId(strconv.Itoa(os.Getgid()))
+	if err != nil {
+		t.Skipf("no name for gid %d: %v", os.Getgid(), err)
+	}
+	return g.Name
+}
+
+func TestListenMakesAndChecksItsManagedDir(t *testing.T) {
+	standInForRoot(t)
+	group := groupOfThisProcess(t)
+	old := managedSocketDir
+	defer func() { managedSocketDir = old }()
+
+	base := t.TempDir()
+	managedSocketDir = filepath.Join(base, "run")
+	// absent: created, even if the chown of the socket itself then fails for a
+	// person who is not root
+	ln, err := Listen(filepath.Join(managedSocketDir, "h.sock"), group)
+	if ln != nil {
+		ln.Close()
+	}
+	if fi, serr := os.Lstat(managedSocketDir); serr != nil || !fi.IsDir() {
+		t.Fatalf("the managed directory was not made: %v (Listen: %v)", serr, err)
+	}
+
+	// present but a symlink: Listen refuses before it binds anything
+	real := filepath.Join(base, "real")
+	if err := os.Mkdir(real, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	managedSocketDir = filepath.Join(base, "link")
+	if err := os.Symlink(real, managedSocketDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Listen(filepath.Join(managedSocketDir, "h.sock"), group); err == nil || !strings.Contains(err.Error(), "real directory") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(real, "h.sock")); err == nil {
+		t.Fatal("a socket was made through the symlink")
 	}
 }
 
